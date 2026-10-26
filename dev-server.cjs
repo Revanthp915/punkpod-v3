@@ -15,7 +15,7 @@ const contentTypes = {
 http.createServer((request, response) => {
   const pathname = (request.url || '/').split('?')[0];
   if (pathname.startsWith('/api/') || pathname === '/health') {
-    const proxy = http.request({ hostname: '127.0.0.1', port: 8787, path: request.url, method: request.method, headers: { ...request.headers, host: '127.0.0.1:8787' } }, (upstream) => {
+    const proxy = http.request({ hostname: '127.0.0.1', port: 8787, path: request.url, method: request.method, headers: { ...request.headers, host: '127.0.0.1:8787', 'x-forwarded-host': request.headers.host || `127.0.0.1:${port}`, 'x-forwarded-proto': 'http' } }, (upstream) => {
       response.writeHead(upstream.statusCode || 502, upstream.headers);
       upstream.pipe(response);
     });

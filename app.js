@@ -1,3 +1,8 @@
+import { TimerEngine, migrateTimerPreferences, timerDisplay, timerProgress } from './src/timer.js';
+import { aggregateActivity, normalizeActivityPeriod, periodBounds } from './src/activity.js';
+import { StudyMedia } from './src/rtc.js';
+import { LEARNING_LANGUAGES, LEARNING_PATH_OPTIONS, SESSION_GOALS, STUDY_STYLES, childrenOf, descendantNodes, fallbackTaxonomy, filterLearningNodes, learningPathOption, nodeLabel, nodePathLabel, profileDisplay } from './src/learning.js';
+
 const catalog = [
   { type: 'exam', title: 'JEE Main + Advanced', desc: 'Engineering entrance prep with a clear path from concepts to mock tests.', tags: ['Engineering', 'Physics', 'Chemistry', 'Maths'] },
   { type: 'exam', title: 'NEET-UG', desc: 'A focused space for medical aspirants building a steady daily rhythm.', tags: ['Medical', 'Biology', 'Chemistry', 'Physics'] },
@@ -9,14 +14,23 @@ const catalog = [
   { type: 'degree', title: 'Commerce & Finance', desc: 'A shared desk for CA, CMA, BCom and finance learners.', tags: ['Commerce', 'CA', 'Accounts'] },
   { type: 'pathway', title: 'Research & PhD', desc: 'Find other researchers who understand long-form, independent work.', tags: ['Research', 'Writing', 'Deep work'] },
 ];
-const BREAKS = { short: ['Short break', 5], long: ['Long break', 15], breakfast: ['Breakfast', 30], lunch: ['Lunch', 45], dinner: ['Dinner', 45], snack: ['Snack', 15], rest: ['Rest', 10], custom: ['Custom break', 20] };
-const seed = { user: { name: 'Aarav Mehta', initials: 'AM', language: 'English', path: 'JEE Main + Advanced', mode: 'Focused pods' }, tasks: [{ id: 1, title: 'Physics: Electrostatics revision', meta: '45 min · Physics', done: true }, { id: 2, title: 'Solve 25 calculus problems', meta: '60 min · Mathematics', done: false }, { id: 3, title: 'Watch organic chemistry lecture', meta: '40 min · Chemistry', done: false }], sessions: [], streak: 0, joined: false, matched: false, room: false, pod: null, messages: [{ id: 1, name: 'Riya', text: 'Starting a focused block — good luck everyone!', me: false, reactions: {} }, { id: 2, name: 'You', text: 'Let’s get this session done.', me: true, reactions: {} }], privateMessages: {}, selectedMode: 'Random pod', selectedLanguage: 'English', matchingPreference: 'any', breakMode: 'short' };
+const BREAKS = { short: ['Short break', 10], long: ['Long break', 20], breakfast: ['Breakfast', 30], lunch: ['Lunch', 45], dinner: ['Dinner', 45], snack: ['Snack', 15], rest: ['Rest', 10], custom: ['Custom break', 20] };
+const seed = { user: { name: 'Aarav Mehta', initials: 'AM', language: 'English', path: 'JEE Main + Advanced', mode: 'Focused pods' }, tasks: [{ id: 1, title: 'Physics: Electrostatics revision', meta: '45 min · Physics', period: 'today', done: true }, { id: 2, title: 'Solve 25 calculus problems', meta: '60 min · Mathematics', period: 'today', done: false }, { id: 3, title: 'Watch organic chemistry lecture', meta: '40 min · Chemistry', period: 'week', done: false }], sessions: [], streak: 0, joined: false, matched: false, room: false, pod: null, messages: [{ id: 1, name: 'Riya', text: 'Starting a focused block — good luck everyone!', me: false, reactions: {} }, { id: 2, name: 'You', text: 'Let’s get this session done.', me: true, reactions: {} }], privateMessages: {}, selectedMode: 'Random pod', selectedLanguage: 'English', matchingPreference: 'any', breakMode: 'short', timerSettings: { focus: 60, pomodoro: 25, shortBreak: 10, longBreak: 20, pomodoroIntervals: 4 }, taskPeriod: 'today', achievements: [] };
 let state = { ...seed, ...(JSON.parse(localStorage.getItem('punkpod-state') || 'null') || {}) };
-state.sessions ||= []; state.messages ||= []; state.privateMessages ||= {};
-let timer = null; let syncTimer = null; let remaining = 25 * 60; let running = false; let timerKind = 'focus'; let timerStartedAt = null; let timerElapsed = 0; let continuousFocusSeconds = Number(localStorage.getItem('punkpod-continuous-focus-seconds') || 0); let focusReminderShown = localStorage.getItem('punkpod-focus-reminder-shown') === 'true'; let focusReminderLastShown = Number(localStorage.getItem('punkpod-focus-reminder-last') || 0);
+state.sessions ||= []; state.messages ||= []; state.privateMessages ||= {}; state.user ||= {}; state.tasks ||= []; state.tasks.forEach((task) => { task.period = task.period === 'this-week' ? 'week' : task.period === 'later' ? 'month' : (task.period || 'today'); }); const savedTimerSettings = state.timerSettings || {}; const safeMinutes = (value, fallback) => Math.min(1440, Math.max(1, Math.round(Number(value) || fallback))); state.timerSettings = { focus: safeMinutes(savedTimerSettings.focus, 60), pomodoro: safeMinutes(savedTimerSettings.pomodoro, 25), shortBreak: safeMinutes(savedTimerSettings.shortBreak, 10), longBreak: safeMinutes(savedTimerSettings.longBreak, 20), pomodoroIntervals: Math.min(12, Math.max(1, Math.round(Number(savedTimerSettings.pomodoroIntervals) || 4))) }; state.taskPeriod = state.taskPeriod === 'this-week' ? 'week' : state.taskPeriod === 'later' ? 'month' : (state.taskPeriod || 'today'); state.achievements = Array.isArray(state.achievements) ? state.achievements : []; state.studyDays = Array.isArray(state.studyDays) ? state.studyDays : [];
+state.learningProfiles = Array.isArray(state.learningProfiles) ? state.learningProfiles : [];
+state.activeLearningProfileId ||= null;
+state.taxonomy = Array.isArray(state.taxonomy) && state.taxonomy.length ? state.taxonomy : fallbackTaxonomy();
+state.sessionLearningContext ||= null;
+state.theme = state.theme === 'dark' ? 'dark' : 'light';
+function applyTheme() { document.documentElement.dataset.theme = state.theme; document.querySelectorAll('[data-action="theme"]').forEach((button) => { button.textContent = state.theme === 'dark' ? '☾' : '☼'; button.setAttribute('aria-label', state.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'); }); }
+function toggleTheme() { state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyTheme(); save(); document.querySelectorAll('[data-action="theme"]').forEach((button) => { button.textContent = state.theme === 'dark' ? '☾' : '☼'; button.setAttribute('aria-label', state.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'); }); }
+applyTheme();
+new MutationObserver(() => applyTheme()).observe(document.querySelector('#app'), { childList: true });
+let timer = null; let syncTimer = null; let remaining = 60 * 60; let running = false; let timerKind = 'focus'; let timerStartedAt = null; let timerElapsed = 0; let continuousFocusSeconds = Number(localStorage.getItem('punkpod-continuous-focus-seconds') || 0); let focusReminderShown = localStorage.getItem('punkpod-focus-reminder-shown') === 'true'; let focusReminderLastShown = Number(localStorage.getItem('punkpod-focus-reminder-last') || 0);
 const save = () => localStorage.setItem('punkpod-state', JSON.stringify(state));
 const timerKey = 'punkpod-active-timer';
-const timerDuration = (kind) => (kind === 'focus' ? 25 : BREAKS[kind]?.[1] || 20) * 60;
+const timerDuration = (kind) => { const settings = state.timerSettings || {}; if (kind === 'focus') return Number(settings.focus || 60) * 60; if (kind === 'pomodoro') return Number(settings.pomodoro || 25) * 60; if (kind === 'short') return Number(settings.shortBreak || BREAKS.short[1] || 10) * 60; if (kind === 'long') return Number(settings.longBreak || BREAKS.long[1] || 20) * 60; return (Number(BREAKS[kind]?.[1]) || 20) * 60; };
 const saveTimer = () => localStorage.setItem(timerKey, JSON.stringify({ kind: timerKind, remaining, running, startedAt: timerStartedAt, elapsedSeconds: timerElapsed, savedAt: Date.now() }));
 const clearTimerState = () => { localStorage.removeItem(timerKey); timerStartedAt = null; timerElapsed = 0; };
 const saveFocusReminderState = () => { localStorage.setItem('punkpod-continuous-focus-seconds', String(continuousFocusSeconds)); localStorage.setItem('punkpod-focus-reminder-shown', String(focusReminderShown)); localStorage.setItem('punkpod-focus-reminder-last', String(focusReminderLastShown)); };
@@ -24,28 +38,329 @@ const focusReminderMessages = ["You've been focusing for an hour. Give your eyes
 function closeFocusReminder() { document.querySelector('[data-focus-reminder]')?.remove(); }
 function showFocusReminder() { if (document.querySelector('[data-focus-reminder]')) return; focusReminderShown = true; focusReminderLastShown = continuousFocusSeconds; saveFocusReminderState(); const message = focusReminderMessages[Math.floor(Math.random() * focusReminderMessages.length)]; const modal = document.createElement('div'); modal.className = 'focus-reminder'; modal.dataset.focusReminder = 'true'; modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-labelledby', 'focus-reminder-title'); modal.innerHTML = `<div class="focus-reminder-card"><div class="eyebrow"><i></i> Wellness check-in</div><h2 id="focus-reminder-title">A small reset can help.</h2><p>${esc(message)}</p><div class="focus-reminder-actions"><button class="btn btn-blue" data-reminder="break">Take a break</button><button class="btn btn-soft" data-reminder="later">Remind me later</button><button class="btn btn-ghost" data-reminder="dismiss">Dismiss</button></div></div>`; document.body.append(modal); modal.addEventListener('click', (event) => { const action = event.target.closest?.('[data-reminder]')?.dataset.reminder; if (!action) return; if (action === 'break') { closeFocusReminder(); setTimerMode('short'); toast('Short break selected. Start it when you are ready.'); } else if (action === 'later') { focusReminderLastShown = continuousFocusSeconds; saveFocusReminderState(); closeFocusReminder(); toast('I’ll remind you again after a little more focus.'); } else { closeFocusReminder(); toast('Reminder dismissed for this focus interval.'); } }); }
 function maybeShowFocusReminder() { if (continuousFocusSeconds < 60 * 60) return; if (!focusReminderShown || continuousFocusSeconds - focusReminderLastShown >= 15 * 60) showFocusReminder(); }
-function restoreTimer() { try { const saved = JSON.parse(localStorage.getItem(timerKey) || 'null'); if (!saved || !BREAKS[saved.kind] && saved.kind !== 'focus') return; timerKind = saved.kind; state.breakMode = timerKind === 'focus' ? state.breakMode : timerKind; remaining = Math.max(0, Number(saved.remaining) || timerDuration(timerKind)); timerElapsed = Math.max(0, Number(saved.elapsedSeconds) || 0); timerStartedAt = saved.startedAt || null; running = Boolean(saved.running); if (running) { const elapsed = Math.max(0, Math.floor((Date.now() - Number(saved.savedAt || Date.now())) / 1000)); remaining = Math.max(0, remaining - elapsed); timerElapsed += elapsed; if (timerKind === 'focus') { continuousFocusSeconds += elapsed; saveFocusReminderState(); maybeShowFocusReminder(); } if (!remaining) completeTimer(); else startTimer(); } } catch { clearTimerState(); } }
-restoreTimer();
+function restoreTimer() { try { const saved = JSON.parse(localStorage.getItem(timerKey) || 'null'); if (!saved || (!BREAKS[saved.kind] && !['focus', 'pomodoro'].includes(saved.kind))) return; timerKind = saved.kind; state.breakMode = timerKind === 'focus' || timerKind === 'pomodoro' ? state.breakMode : timerKind; remaining = Math.max(0, Number(saved.remaining) || timerDuration(timerKind)); timerElapsed = Math.max(0, Number(saved.elapsedSeconds) || 0); timerStartedAt = saved.startedAt || null; running = Boolean(saved.running); if (running) { const elapsed = Math.max(0, Math.floor((Date.now() - Number(saved.savedAt || Date.now())) / 1000)); remaining = Math.max(0, remaining - elapsed); timerElapsed += elapsed; if (timerKind === 'focus' || timerKind === 'pomodoro') { continuousFocusSeconds += elapsed; saveFocusReminderState(); maybeShowFocusReminder(); } if (!remaining) completeTimer(); else startTimer(); } } catch { clearTimerState(); } }
+restoreTimer(); if (!localStorage.getItem(timerKey)) remaining = timerDuration(timerKind);
 window.addEventListener('beforeunload', saveTimer);
 window.addEventListener('pagehide', saveTimer);
 document.addEventListener('click', (event) => { const button = event.target.closest?.('[data-action]'); const type = button?.dataset.action; if (!['start-timer', 'pause', 'reset-timer', 'finish-timer', 'skip-timer'].includes(type)) return; event.stopImmediatePropagation(); if (type === 'start-timer') startTimer(); else if (type === 'pause') pauseTimer(); else if (type === 'reset-timer') resetTimer(); else if (type === 'finish-timer') finishTimer(); else skipTimer(); }, true);
-const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-const api = async (path, options = {}) => { try { const response = await fetch(`${window.PUNKPOD_API_URL || '/api/v1'}${path}`, { headers: { 'Content-Type': 'application/json', 'X-User-Id': 'demo-user', ...(options.headers || {}) }, ...options }); return response.ok ? response.json() : null; } catch { return null; } };
-const podCapacityLabel = (pod) => pod ? `${Number(pod.memberCount ?? 0)} of ${Number(pod.capacity ?? 0)} seats` : '0 of 128 seats';
-function applyPodDetails(pod) { if (!pod?.id) return; state.pod = { ...(state.pod || {}), ...pod }; state.user.path = pod.learningPath || state.user.path; save(); const meta = document.querySelector('[data-pod-meta]'); if (meta) meta.innerHTML = `Learning path: <b>${esc(state.user.path)}</b> · Pod ${esc(pod.id)} · invite ${esc(pod.invitationCode || 'local-demo')}`; const occupancy = document.querySelector('[data-pod-occupancy]'); if (occupancy) occupancy.textContent = podCapacityLabel(pod); }
-async function syncPodDetails() { if (!state.pod?.id) return null; const pod = await api(`/pods/${encodeURIComponent(state.pod.id)}`); if (pod) applyPodDetails(pod); return pod; }
+document.addEventListener('click', (event) => { const saveButton = event.target.closest?.('[data-action="save-timer-settings"]'); const resetButton = event.target.closest?.('[data-action="reset-timer-settings"]'); if (!saveButton && !resetButton) return; event.preventDefault(); event.stopImmediatePropagation(); if (resetButton) resetTimerSettings(); else saveTimerSettings(); }, true);
+function esc(value) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char])); }
+const requestHeaders = (overrides = {}) => ({ 'Content-Type': 'application/json', ...(!state.authenticated ? { 'X-User-Id': state.user?.id || 'demo-user', 'X-Demo-Auth': 'true' } : {}), ...(state.csrfToken ? { 'X-CSRF-Token': state.csrfToken } : {}), ...overrides });
+const api = async (path, options = {}) => {
+  try {
+    const { headers, ...requestOptions } = options;
+    const method = String(requestOptions.method || 'GET').toUpperCase();
+    const activityWrite = (method === 'POST' && (path === '/tasks' || path === '/focus-sessions'))
+      || ((method === 'PATCH' || method === 'PUT') && path.startsWith('/tasks/'));
+    const response = await fetch(`${window.PUNKPOD_API_URL || '/api/v1'}${path}`, { credentials: 'include', ...requestOptions, headers: requestHeaders(headers || {}) });
+    const body = response.ok ? await response.json() : null;
+    if (body?.csrfToken) { state.csrfToken = body.csrfToken; save(); }
+    if (body && activityWrite) queueMicrotask(() => { void refreshRemoteStatsAfterActivity(); });
+    return body;
+  } catch { return null; }
+};
+const podCapacityLabel = (pod) => pod ? `${Number(pod.memberCount ?? 0)} of ${Number(pod.capacity ?? 0)} seats` : (state.matched ? '0 of 6 seats' : '0 of 128 seats');
+function applyPodDetails(pod) { if (!pod?.id) return; state.pod = { ...(state.pod || {}), ...pod }; state.user.path = pod.learningPath || state.user.path; state.sessionLearningContext = { ...(state.sessionLearningContext || {}), profileId: pod.learningProfileId || state.sessionLearningContext?.profileId || null, subjectNodeId: pod.primarySubjectId || state.sessionLearningContext?.subjectNodeId || null, language: pod.language || state.user.language, studyStyle: pod.studyStyle || state.sessionLearningContext?.studyStyle, sessionGoal: pod.sessionGoal || state.sessionLearningContext?.sessionGoal }; save(); const meta = document.querySelector('[data-pod-meta]'); if (meta) meta.innerHTML = `Learning path: <b>${esc(state.user.path)}</b>${pod.subject ? ` · Subject: <b>${esc(nodeLabel(pod.subject))}</b>` : ''} · ${esc(pod.language || state.user.language)} · Pod ${esc(pod.id)} · invite ${esc(pod.invitationCode || 'local-demo')}`; const occupancy = document.querySelector('[data-pod-occupancy]'); if (occupancy) occupancy.textContent = podCapacityLabel(pod); enhanceRoomLearningContext(); }
+async function syncPodDetails() { if (!state.pod?.id) return null; const pod = await api(`/pods/${encodeURIComponent(state.pod.id)}`); if (pod) { applyPodDetails(pod); if (state.room) enhanceStudyMediaControl(); } return pod; }
 const toast = (message, kind = 'success') => { const region = document.querySelector('#toast-region'); if (!region) return; const el = document.createElement('div'); el.className = `toast ${kind}`; el.textContent = message; region.append(el); setTimeout(() => el.remove(), 3000); };
+function currentLearningProfile() {
+  return state.learningProfiles.find((profile) => profile.id === state.activeLearningProfileId)
+    || state.learningProfiles.find((profile) => profile.isDefault)
+    || state.learningProfiles[0]
+    || null;
+}
+function learningNode(id) { return state.taxonomy.find((node) => String(node.id) === String(id) || String(node.slug) === String(id)) || null; }
+function learningNodesForFamily(familyId) {
+  const option = learningPathOption(familyId);
+  return option.categories.map((id) => learningNode(id)).filter(Boolean);
+}
+function taxonomySubjectOptions(parentId) {
+  const branch = descendantNodes(state.taxonomy, parentId);
+  const direct = state.taxonomy.filter((node) => node.id === parentId);
+  return [...direct, ...branch].filter((node, index, list) => list.findIndex((item) => item.id === node.id) === index);
+}
+function learningProfileNeedsOnboarding() { return !state.learningProfiles.length || state.learningProfiles.some((profile) => !profile.onboardingComplete); }
+function learningProfileSummary(profile = currentLearningProfile()) { return profile ? profileDisplay(profile) : 'No learning profile yet'; }
+async function syncTaxonomy() {
+  const result = await api('/taxonomy?limit=500');
+  if (Array.isArray(result?.nodes) && result.nodes.length) { state.taxonomy = result.nodes; save(); }
+  return state.taxonomy;
+}
+async function syncLearningProfiles() {
+  const result = await api('/learning-profiles');
+  if (!Array.isArray(result?.profiles)) return state.learningProfiles;
+  state.learningProfiles = result.profiles;
+  state.activeLearningProfileId = result.defaultProfileId || state.activeLearningProfileId || result.profiles[0]?.id || null;
+  const profile = currentLearningProfile();
+  if (profile) {
+    state.user.language = profile.languagePreferences?.[0] || state.user.language;
+    state.user.path = learningProfileSummary(profile);
+    state.user.learningProfileId = profile.id;
+  }
+  save();
+  return state.learningProfiles;
+}
+function nodeOptionsHtml(nodes, selectedId = '', emptyLabel = 'Choose an option') {
+  const options = nodes.filter(Boolean).map((node) => `<option value="${esc(node.id)}" ${String(node.id) === String(selectedId) ? 'selected' : ''}>${esc(nodePathLabel(node))}</option>`).join('');
+  return `<option value="">${esc(emptyLabel)}</option>${options}`;
+}
+function familyOptionsHtml(selectedId = '') {
+  return LEARNING_PATH_OPTIONS.map((option) => `<button type="button" class="learning-path-card ${option.id === selectedId ? 'selected' : ''}" data-wizard-family="${esc(option.id)}" aria-pressed="${option.id === selectedId}"><span class="learning-path-icon">${option.icon || '✦'}</span><span><strong>${esc(option.label)}</strong><small>${esc(option.description)}</small></span><b aria-hidden="true">✓</b></button>`).join('');
+}
+function wizardDraftFromProfile(profile) {
+  const pathwayId = profile?.pathway?.id || '';
+  const family = LEARNING_PATH_OPTIONS.find((option) => option.categories.includes(pathwayId))?.id || '';
+  const savedDraft = state.learningWizardDraft && state.learningWizardDraft.profileId === (profile?.id || null) ? state.learningWizardDraft : {};
+  const draft = {
+    profileName: profile?.profileName || '',
+    pathFamily: family,
+    pathwayNodeId: pathwayId,
+    programmeNodeId: profile?.programme?.id || '',
+    stageNodeId: profile?.stage?.id || '',
+    specialisationNodeId: profile?.specialisation?.id || '',
+    primarySubjectId: profile?.primarySubject?.id || '',
+    interestNodeIds: profile?.interestNodeIds || profile?.interests?.map((node) => node.id) || [],
+    languagePreferences: profile?.languagePreferences || ['English'],
+    studyStyle: profile?.studyStyle || 'quiet-co-study',
+    sessionGoal: profile?.sessionGoal || 'quiet co-study',
+    academicYear: profile?.academicYear || '',
+    academicTerm: profile?.academicTerm || '',
+    selectedStudyNodeId: profile?.specialisation?.id || profile?.programme?.id || profile?.stage?.id || profile?.primarySubject?.id || '',
+    customProgramme: profile?.metadata?.customProgrammeName || '',
+    board: profile?.metadata?.board || '',
+    stream: profile?.metadata?.stream || '',
+    additionalGoals: profile?.metadata?.additionalGoals || [],
+    search: '',
+    ...savedDraft,
+  };
+  if (!draft.languagePreferences?.length) draft.languagePreferences = ['English'];
+  return draft;
+}
+const WIZARD_CANDIDATE_TYPES = new Set(['qualification', 'branch', 'specialisation', 'field', 'examination', 'examination-path', 'examination-stage', 'skill', 'certification', 'research-area', 'research-path', 'programme', 'subject']);
+function wizardFamilyRoots(familyId) { return learningPathOption(familyId).categories.map((id) => learningNode(id)).filter(Boolean); }
+function wizardFamilyNodes(familyId, query = '') {
+  const roots = wizardFamilyRoots(familyId);
+  const includeAcademicStructure = familyId === 'school' || familyId === 'higher-secondary';
+  const nodes = roots.flatMap((root) => [root, ...descendantNodes(state.taxonomy, root.id)]);
+  const unique = nodes.filter((node, index, list) => list.findIndex((item) => item.id === node.id) === index);
+  const candidates = unique.filter((node) => !roots.some((root) => root.id === node.id) && (WIZARD_CANDIDATE_TYPES.has(node.entityType) || (includeAcademicStructure && ['academic-stage', 'stream', 'curriculum'].includes(node.entityType))));
+  return filterLearningNodes(candidates, query).sort((a, b) => nodeLabel(a).localeCompare(nodeLabel(b)));
+}
+function wizardRootForNode(node, familyId) {
+  const roots = wizardFamilyRoots(familyId);
+  return roots.find((root) => root.id === node?.id || node?.path?.some((item) => item.id === root.id)) || roots[0] || null;
+}
+function wizardSelectedNode(draft) { return learningNode(draft.selectedStudyNodeId) || learningNode(draft.specialisationNodeId) || learningNode(draft.programmeNodeId) || learningNode(draft.stageNodeId); }
+function wizardProgrammeChoices(draft) {
+  const selected = wizardSelectedNode(draft);
+  const root = wizardRootForNode(selected, draft.pathFamily);
+  return root ? childrenOf(state.taxonomy, root.id).filter((node) => node.entityType === 'qualification') : [];
+}
+function wizardSubjectNodes(draft) {
+  const selected = wizardSelectedNode(draft);
+  const roots = wizardFamilyRoots(draft.pathFamily);
+  const related = selected ? descendantNodes(state.taxonomy, selected.id) : [];
+  const familySubjects = roots.flatMap((root) => descendantNodes(state.taxonomy, root.id));
+  const candidates = [selected, ...related, ...familySubjects].filter((node) => node && ['subject', 'topic', 'paper', 'examination-subject', 'field', 'skill', 'branch', 'specialisation'].includes(node.entityType));
+  return candidates.filter((node, index, list) => list.findIndex((item) => item.id === node.id) === index).sort((a, b) => nodeLabel(a).localeCompare(nodeLabel(b)));
+}
+function wizardSelectStudyNode(draft, node) {
+  const root = wizardRootForNode(node, draft.pathFamily);
+  draft.selectedStudyNodeId = node.id;
+  draft.pathwayNodeId = root?.id || node.parentId || node.id;
+  draft.programmeNodeId = '';
+  draft.stageNodeId = '';
+  draft.specialisationNodeId = '';
+  draft.primarySubjectId = ['subject', 'topic', 'paper', 'examination-subject', 'skill', 'branch', 'specialisation', 'field'].includes(node.entityType) ? (['subject', 'topic', 'paper', 'examination-subject', 'skill'].includes(node.entityType) ? node.id : '') : '';
+  if (['qualification', 'examination', 'examination-path', 'examination-stage', 'certification', 'research-area', 'research-path', 'programme'].includes(node.entityType)) draft.programmeNodeId = node.id;
+  else if (['branch', 'specialisation', 'field'].includes(node.entityType)) draft.specialisationNodeId = node.id;
+  else if (['academic-stage', 'stream', 'curriculum'].includes(node.entityType)) draft.stageNodeId = node.id;
+  const qualification = (node.path || []).slice().reverse().find((item) => item.entityType === 'qualification');
+  if (qualification && !draft.programmeNodeId) draft.programmeNodeId = qualification.id;
+}
+function learningProfilePayload(draft) {
+  return {
+    profileName: draft.profileName || 'My learning profile',
+    pathwayNodeId: draft.pathwayNodeId,
+    programmeNodeId: draft.programmeNodeId || null,
+    stageNodeId: draft.stageNodeId || null,
+    specialisationNodeId: draft.specialisationNodeId || null,
+    primarySubjectId: draft.primarySubjectId || (draft.selectedStudyNodeId && draft.selectedStudyNodeId !== 'custom' ? draft.selectedStudyNodeId : draft.pathwayNodeId),
+    interestNodeIds: draft.interestNodeIds,
+    languagePreferences: draft.languagePreferences,
+    studyStyle: draft.studyStyle,
+    sessionGoal: draft.sessionGoal,
+    academicYear: draft.academicYear || null,
+    academicTerm: draft.academicTerm || null,
+    metadata: { pathFamily: draft.pathFamily, customProgrammeName: draft.customProgramme || null, board: draft.board || null, stream: draft.stream || null, additionalGoals: draft.additionalGoals || [], selectedStudyName: nodeLabel(wizardSelectedNode(draft)) || null },
+  };
+}
+function localLearningProfile(draft, existing) {
+  const node = (id) => learningNode(id);
+  return {
+    id: existing?.id || `local-profile-${Date.now()}`,
+    profileName: draft.profileName || 'My learning profile',
+    isDefault: existing?.isDefault ?? state.learningProfiles.length === 0,
+    onboardingComplete: true,
+    pathway: node(draft.pathwayNodeId),
+    programme: node(draft.programmeNodeId),
+    stage: node(draft.stageNodeId),
+    specialisation: node(draft.specialisationNodeId),
+    primarySubject: node(draft.primarySubjectId || (draft.selectedStudyNodeId && draft.selectedStudyNodeId !== 'custom' ? draft.selectedStudyNodeId : draft.pathwayNodeId)),
+    interests: draft.interestNodeIds.map((id) => node(id)).filter(Boolean),
+    interestNodeIds: draft.interestNodeIds,
+    languagePreferences: draft.languagePreferences,
+    studyStyle: draft.studyStyle,
+    sessionGoal: draft.sessionGoal,
+    academicYear: draft.academicYear || null,
+    academicTerm: draft.academicTerm || null,
+    metadata: { pathFamily: draft.pathFamily, customProgrammeName: draft.customProgramme || null, board: draft.board || null, stream: draft.stream || null, additionalGoals: draft.additionalGoals || [], selectedStudyName: nodeLabel(wizardSelectedNode(draft)) || null },
+  };
+}
+async function saveLearningProfileDraft(draft, existing, modal, afterSave = 'dashboard') {
+  const payload = learningProfilePayload(draft);
+  if (!payload.pathwayNodeId || !payload.primarySubjectId) { toast('Choose a learning path and one primary subject.', 'warning'); return false; }
+  const saved = await api(existing?.id && !String(existing.id).startsWith('local-') ? `/learning-profiles/${encodeURIComponent(existing.id)}` : '/learning-profiles', { method: existing?.id && !String(existing.id).startsWith('local-') ? 'PUT' : 'POST', body: JSON.stringify(payload) });
+  if (saved?.id) {
+    await syncLearningProfiles();
+    state.activeLearningProfileId = saved.id;
+    toast(existing ? 'Learning profile updated.' : 'Learning profile saved.');
+  } else {
+    const profile = localLearningProfile(draft, existing);
+    state.learningProfiles = existing ? state.learningProfiles.map((item) => item.id === existing.id ? profile : item) : [...state.learningProfiles, profile];
+    if (!state.activeLearningProfileId || profile.isDefault) state.activeLearningProfileId = profile.id;
+    toast('Learning profile saved in this browser; server sync is unavailable.', 'warning');
+  }
+  const profile = currentLearningProfile();
+  if (profile) { state.user.language = profile.languagePreferences?.[0] || state.user.language; state.user.path = learningProfileSummary(profile); state.user.learningProfileId = profile.id; }
+  state.learningWizardDraft = null;
+  save();
+  modal?.remove();
+  mountApp(afterSave);
+  return true;
+}
+function renderWizardSubjects(modal, draft) {
+  const programme = draft.specialisationNodeId || draft.programmeNodeId || draft.pathwayNodeId;
+  let options = filterLearningNodes(taxonomySubjectOptions(programme), draft.search).filter((node) => !['field', 'curriculum', 'qualification', 'academic-stage', 'stream', 'branch', 'specialisation'].includes(node.entityType));
+  if (!options.length && programme !== draft.pathwayNodeId) options = filterLearningNodes(taxonomySubjectOptions(draft.pathwayNodeId), draft.search).filter((node) => !['field', 'curriculum', 'qualification', 'academic-stage', 'stream', 'branch', 'specialisation'].includes(node.entityType));
+  const select = modal.querySelector('#wizard-primary-subject');
+  const interests = modal.querySelector('#wizard-interest-subjects');
+  if (select) select.innerHTML = nodeOptionsHtml(options, draft.primarySubjectId, 'Choose your primary subject or focus');
+  if (interests) interests.innerHTML = options.filter((node) => node.id !== draft.primarySubjectId).map((node) => `<option value="${esc(node.id)}" ${draft.interestNodeIds.includes(node.id) ? 'selected' : ''}>${esc(nodePathLabel(node))}</option>`).join('');
+}
+function openLearningWizard({ profile = null, afterSave = 'dashboard', force = false } = {}) {
+  const draft = wizardDraftFromProfile(profile);
+  let step = 0;
+  const body = '<div data-learning-wizard-body></div>';
+  const modal = openDialog(profile ? 'Edit learning profile' : 'Set up your learning profile', body, '<button class="btn btn-ghost" data-wizard-back>Back</button><button class="btn btn-blue" data-wizard-next>Next</button>');
+  const bodyRoot = modal.querySelector('[data-learning-wizard-body]');
+  const back = modal.querySelector('[data-wizard-back]');
+  const next = modal.querySelector('[data-wizard-next]');
+  const collect = () => {
+    draft.profileName = modal.querySelector('#wizard-profile-name')?.value?.trim() || draft.profileName;
+    draft.programmeNodeId = modal.querySelector('#wizard-programme')?.value || draft.programmeNodeId;
+    draft.stageNodeId = modal.querySelector('#wizard-stage')?.value || modal.querySelector('#wizard-academic-year')?.value || draft.stageNodeId;
+    draft.academicYear = modal.querySelector('#wizard-academic-year')?.value?.trim() || draft.academicYear;
+    draft.academicTerm = modal.querySelector('#wizard-academic-term')?.value?.trim() || draft.academicTerm;
+    draft.board = modal.querySelector('#wizard-board')?.value?.trim() || draft.board;
+    draft.stream = modal.querySelector('#wizard-stream')?.value || draft.stream;
+    draft.primarySubjectId = modal.querySelector('#wizard-primary-subject')?.value || draft.primarySubjectId;
+    const interestSelect = modal.querySelector('#wizard-interest-subjects');
+    if (interestSelect) draft.interestNodeIds = [...interestSelect.selectedOptions].map((option) => option.value);
+    const languageInputs = [...modal.querySelectorAll('[data-wizard-language]')];
+    if (languageInputs.length) draft.languagePreferences = languageInputs.filter((input) => input.checked).map((input) => input.value);
+    draft.studyStyle = modal.querySelector('#wizard-study-style')?.value || draft.studyStyle;
+    draft.sessionGoal = modal.querySelector('#wizard-session-goal')?.value || draft.sessionGoal;
+    const additionalGoalInputs = [...modal.querySelectorAll('[data-wizard-additional-goal]')];
+    if (additionalGoalInputs.length) draft.additionalGoals = additionalGoalInputs.filter((input) => input.checked).map((input) => input.value);
+    draft.customProgramme = modal.querySelector('#wizard-custom-programme')?.value?.trim() || draft.customProgramme;
+  };
+  const render = () => {
+    state.learningWizardDraft = { ...draft, profileId: profile?.id || null };
+    save();
+    const family = learningPathOption(draft.pathFamily);
+    const selected = wizardSelectedNode(draft);
+    const selectedLabel = draft.customProgramme || nodeLabel(selected) || 'your learning focus';
+    const candidates = wizardFamilyNodes(draft.pathFamily, draft.search);
+    const programmeChoices = wizardProgrammeChoices(draft);
+    const subjectNodes = wizardSubjectNodes(draft).filter((node) => !draft.search || filterLearningNodes([node], draft.search).length);
+    const selectedPathway = learningNode(draft.pathwayNodeId);
+    const isSchool = draft.pathFamily === 'school';
+    const isHigher = draft.pathFamily === 'higher-secondary';
+    const academicPath = ['degree-diploma', 'professional'].includes(draft.pathFamily);
+    const stageOptions = ['1st Year', '2nd Year', '3rd Year', '4th Year', 'Other / not applicable'];
+    const stepCopy = [
+      `<div class="wizard-step"><div class="wizard-kicker">Step 1 of 5</div><h3>What are you studying or learning?</h3><p class="wizard-help">Choose the path that feels closest. We’ll keep the next choices simple.</p><div class="learning-path-grid">${familyOptionsHtml(draft.pathFamily)}</div></div>`,
+      `<div class="wizard-step"><div class="wizard-kicker">Step 2 of 5 · ${esc(family.label || 'Learning path')}</div><h3>What are you studying?</h3><p class="wizard-help">Search for the course, branch, examination or skill by its familiar name.</p><div class="wizard-search"><span aria-hidden="true">⌕</span><input class="input" id="wizard-category-search" placeholder="Search courses, branches, exams or skills…" value="${esc(draft.search)}" aria-label="Search courses, branches, exams or skills"></div><div class="wizard-results" data-wizard-categories role="listbox" aria-label="Course choices">${candidates.length ? candidates.map((node) => `<button type="button" class="wizard-result ${node.id === draft.selectedStudyNodeId ? 'selected' : ''}" data-wizard-study="${esc(node.id)}" role="option" aria-selected="${node.id === draft.selectedStudyNodeId}"><span><strong>${esc(nodeLabel(node))}</strong><small>${esc(node.entityType === 'qualification' ? 'Programme' : node.entityType === 'branch' ? 'Branch' : node.entityType === 'examination' ? 'Examination' : node.entityType === 'skill' ? 'Skill' : 'Learning option')}</small></span><b aria-hidden="true">${node.id === draft.selectedStudyNodeId ? '✓' : '›'}</b></button>`).join('') : '<div class="wizard-empty"><strong>No exact match yet</strong><span>Use “Other / Not listed” to keep your own programme name.</span></div>'}</div><button type="button" class="wizard-other" data-wizard-custom>＋ Other / Not listed</button><div class="wizard-custom-field ${draft.customProgramme ? '' : 'hidden'}"><label for="wizard-custom-programme">Your programme or learning goal</label><input id="wizard-custom-programme" class="input" value="${esc(draft.customProgramme)}" placeholder="Type the name you use for it"></div><button type="button" class="btn btn-ghost wizard-request" data-request-taxonomy>Can’t find a catalogue entry?</button></div>`,
+      `<div class="wizard-step"><div class="wizard-kicker">Step 3 of 5 · Your current context</div><h3>What applies to ${esc(selectedLabel)}?</h3><p class="wizard-help">Add only the academic detail that helps. You can leave fields blank when they do not fit.</p><div class="wizard-selection"><span class="learning-path-icon">${family.icon || '✦'}</span><div><strong>${esc(selectedLabel)}</strong><small>${esc(selectedPathway ? nodeLabel(selectedPathway) : family.label || '')}</small></div></div><div class="form-grid wizard-detail-grid">${isSchool ? `<div class="form-field"><label for="wizard-board">Board <em>optional</em></label><input id="wizard-board" class="input" value="${esc(draft.board)}" placeholder="CBSE, CISCE, state board or NIOS"></div><div class="form-field"><label for="wizard-academic-year">Class or stage <em>optional</em></label><select id="wizard-academic-year" class="select"><option value="">Choose class or stage</option>${['Class 1–5', 'Class 6–8', 'Class 9–10', 'Class 11–12', 'Other'].map((value) => `<option value="${esc(value)}" ${draft.academicYear === value || draft.stageNodeId === value ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></div>` : isHigher ? `<div class="form-field"><label for="wizard-board">Board <em>optional</em></label><input id="wizard-board" class="input" value="${esc(draft.board)}" placeholder="CBSE, CISCE, state board or NIOS"></div><div class="form-field"><label for="wizard-stream">Stream <em>optional</em></label><select id="wizard-stream" class="select"><option value="">Choose stream</option>${['PCM', 'PCB', 'PCMB', 'Commerce', 'Humanities / Arts', 'Vocational'].map((value) => `<option value="${esc(value)}" ${draft.stream === value ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></div>` : academicPath ? `<div class="form-field"><label for="wizard-academic-year">Current year <em>optional</em></label><select id="wizard-academic-year" class="select"><option value="">Choose current year</option>${stageOptions.map((value) => `<option value="${esc(value)}" ${draft.academicYear === value ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></div><div class="form-field"><label for="wizard-academic-term">Semester <em>optional</em></label><select id="wizard-academic-term" class="select"><option value="">Choose semester</option>${['Semester 1', 'Semester 2', 'Semester 3', 'Semester 4', 'Semester 5', 'Semester 6', 'Semester 7', 'Semester 8', 'Not applicable'].map((value) => `<option value="${esc(value)}" ${draft.academicTerm === value ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></div>` : `<div class="wizard-context-note"><span>✓</span><div><strong>No academic year needed</strong><p>This path is described by its programme and goal.</p></div></div>`}${programmeChoices.length && ['branch', 'specialisation', 'field'].includes(selected?.entityType) ? `<div class="form-field full"><label for="wizard-programme">Degree or diploma <em>optional</em></label><select id="wizard-programme" class="select"><option value="">Choose if useful</option>${programmeChoices.map((node) => `<option value="${esc(node.id)}" ${node.id === draft.programmeNodeId ? 'selected' : ''}>${esc(nodeLabel(node))}</option>`).join('')}</select></div>` : ''}</div></div>`,
+      `<div class="wizard-step"><div class="wizard-kicker">Step 4 of 5 · Your focus</div><h3>What are you working towards?</h3><p class="wizard-help">Your course and your goal are different. Choose the goal for this profile, then add the subject you want to study with others.</p><div class="form-grid wizard-goal-grid"><div class="form-field"><label for="wizard-session-goal">Primary goal</label><select id="wizard-session-goal" class="select">${SESSION_GOALS.map(([value, label]) => `<option value="${esc(value)}" ${draft.sessionGoal === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></div><div class="form-field"><label>Additional goals <em>optional</em></label><div class="wizard-check-list">${[['coursework', 'Current coursework'], ['exams', 'Semester or final examinations'], ['entrance', 'Entrance or competitive examinations'], ['placements', 'Placements and job preparation'], ['certification', 'Professional certifications'], ['research', 'Research or projects'], ['skill', 'Learning a specific skill']].map(([value, label]) => `<label><input type="checkbox" data-wizard-additional-goal value="${value}" ${draft.additionalGoals.includes(value) ? 'checked' : ''}>${label}</label>`).join('')}</div></div></div><div class="wizard-search"><span aria-hidden="true">⌕</span><input class="input" id="wizard-subject-search" placeholder="Search subjects, papers or topics…" value="${esc(draft.search)}" aria-label="Search subjects, papers or topics"></div><div class="form-grid"><div class="form-field"><label for="wizard-primary-subject">Subject or focus</label><select id="wizard-primary-subject" class="select">${nodeOptionsHtml(subjectNodes, draft.primarySubjectId, 'Choose a subject or use your selected course')}</select></div><div class="form-field"><label for="wizard-interest-subjects">Additional subjects <em>optional</em></label><select id="wizard-interest-subjects" class="select" multiple size="5">${subjectNodes.filter((node) => node.id !== draft.primarySubjectId).map((node) => `<option value="${esc(node.id)}" ${draft.interestNodeIds.includes(node.id) ? 'selected' : ''}>${esc(nodeLabel(node))}</option>`).join('')}</select></div></div></div>`,
+      `<div class="wizard-step"><div class="wizard-kicker">Step 5 of 5 · Preferences</div><h3>Make your profile yours</h3><p class="wizard-help">These preferences shape recommendations and can be changed later.</p><div class="form-field"><label for="wizard-profile-name">Profile name <em>optional</em></label><input id="wizard-profile-name" class="input" value="${esc(draft.profileName)}" placeholder="For example: B.Tech CSE focus"></div><div class="form-field"><label>Preferred language(s)</label><div class="tag-row wizard-language-list">${LEARNING_LANGUAGES.map((language) => `<label class="pill"><input type="checkbox" data-wizard-language value="${esc(language)}" ${draft.languagePreferences.includes(language) ? 'checked' : ''}> ${esc(language)}</label>`).join('')}</div></div><div class="form-grid"><div class="form-field"><label for="wizard-study-style">Study style</label><select id="wizard-study-style" class="select">${STUDY_STYLES.map(([value, label]) => `<option value="${esc(value)}" ${draft.studyStyle === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></div><div class="form-field"><label for="wizard-session-goal-summary">Primary goal</label><input id="wizard-session-goal-summary" class="input" value="${esc(SESSION_GOALS.find(([value]) => value === draft.sessionGoal)?.[1] || draft.sessionGoal)}" readonly></div></div><div class="wizard-summary"><span class="learning-path-icon">✦</span><div><strong>${esc(selectedLabel)}</strong><small>${esc(family.label || '')} · ${esc(draft.languagePreferences[0] || 'English')}</small></div></div></div>`,
+    ][step];
+    bodyRoot.innerHTML = stepCopy;
+    back.hidden = step === 0;
+    next.textContent = step === 4 ? 'Save profile' : 'Continue';
+    const searchId = step === 1 ? '#wizard-category-search' : step === 3 ? '#wizard-subject-search' : '';
+    if (searchId) modal.querySelector(searchId)?.addEventListener('input', (event) => { collect(); draft.search = event.target.value; render(); const input = modal.querySelector(searchId); input?.focus(); input?.setSelectionRange(input.value.length, input.value.length); });
+  };
+  const validStep = () => {
+    collect();
+    if (step === 0 && !draft.pathFamily) { toast('Choose the learning path that fits best.', 'warning'); return false; }
+    if (step === 1 && (!draft.selectedStudyNodeId || (draft.selectedStudyNodeId === 'custom' && !draft.customProgramme))) { toast('Choose a course, exam or skill, or enter your own name.', 'warning'); return false; }
+    if (step === 3 && !draft.primarySubjectId && !draft.selectedStudyNodeId) { toast('Choose a subject or use your selected course as the focus.', 'warning'); return false; }
+    if (step === 4 && !draft.languagePreferences.length) { toast('Choose at least one preferred language.', 'warning'); return false; }
+    return true;
+  };
+  modal.addEventListener('click', (event) => {
+    const familyButton = event.target.closest?.('[data-wizard-family]');
+    if (familyButton) { draft.pathFamily = familyButton.dataset.wizardFamily; draft.pathwayNodeId = ''; draft.programmeNodeId = ''; draft.stageNodeId = ''; draft.specialisationNodeId = ''; draft.primarySubjectId = ''; draft.selectedStudyNodeId = ''; draft.customProgramme = ''; draft.search = ''; render(); return; }
+    const studyButton = event.target.closest?.('[data-wizard-study]');
+    if (studyButton) { const node = learningNode(studyButton.dataset.wizardStudy); if (node) { draft.customProgramme = ''; wizardSelectStudyNode(draft, node); draft.search = ''; render(); } return; }
+    if (event.target.closest?.('[data-wizard-custom]')) { const root = wizardFamilyRoots(draft.pathFamily)[0]; draft.selectedStudyNodeId = 'custom'; draft.pathwayNodeId = root?.id || ''; draft.programmeNodeId = ''; draft.stageNodeId = ''; draft.specialisationNodeId = ''; draft.primarySubjectId = ''; draft.customProgramme ||= ''; draft.search = ''; render(); return; }
+    if (event.target.closest?.('[data-request-taxonomy]')) { requestMissingTaxonomy(); return; }
+  });
+  modal.addEventListener('change', (event) => {
+    if (event.target.id === 'wizard-programme') { collect(); draft.programmeNodeId = event.target.value; render(); }
+    if (event.target.id === 'wizard-stage') draft.stageNodeId = event.target.value;
+    if (event.target.id === 'wizard-academic-year') draft.academicYear = event.target.value;
+    if (event.target.id === 'wizard-academic-term') draft.academicTerm = event.target.value;
+    if (event.target.id === 'wizard-stream') draft.stream = event.target.value;
+    if (event.target.id === 'wizard-primary-subject') draft.primarySubjectId = event.target.value;
+  });
+  back.addEventListener('click', () => { collect(); step = Math.max(0, step - 1); render(); });
+  next.addEventListener('click', async () => { if (!validStep()) return; if (step < 4) { step += 1; render(); return; } next.disabled = true; next.textContent = 'Saving…'; await saveLearningProfileDraft(draft, profile, modal, afterSave); next.disabled = false; });
+  render();
+  if (force) modal.querySelector('[data-dialog-close]')?.setAttribute('aria-label', 'Close without saving');
+  return modal;
+}
+function requestMissingTaxonomy() {
+  const modal = openDialog('Request a missing learning entry', '<p class="muted">Tell us what is missing. This creates a reviewable request; it does not pretend the entry is officially verified.</p><div class="form-field"><label for="taxonomy-request-name">Course, subject or examination</label><input id="taxonomy-request-name" class="input" maxlength="160"></div><div class="form-field"><label for="taxonomy-request-details">Details <span class="muted">(optional)</span></label><textarea id="taxonomy-request-details" class="input" maxlength="1000" rows="4"></textarea></div>', '<button class="btn btn-ghost" data-dialog-close>Cancel</button><button class="btn btn-blue" data-submit-taxonomy-request>Send request</button>');
+  modal.querySelector('[data-submit-taxonomy-request]')?.addEventListener('click', async () => { const name = modal.querySelector('#taxonomy-request-name')?.value.trim(); const details = modal.querySelector('#taxonomy-request-details')?.value.trim(); if (!name) { modal.querySelector('#taxonomy-request-name')?.focus(); return; } const saved = await api('/taxonomy/requests', { method: 'POST', body: JSON.stringify({ requestedName: name, details }) }); if (saved?.id) { modal.remove(); toast('Request sent for catalogue review.'); } else toast('Requests need a signed-in account and server connection.', 'warning'); });
+}
+const PERIODS = { today: 'Today', week: 'This week', month: 'This month' };
+const AVATARS = { avatar_01: '✦', avatar_02: '◌', avatar_03: '⌁', avatar_04: '☼' };
+function achievement(event) { const key = event === 'focus-complete' ? 'first-focus' : event === 'task-complete' ? 'first-task' : null; if (!key || state.achievements.includes(key)) return; state.achievements.push(key); save(); toast(key === 'first-focus' ? 'Achievement unlocked: first focus block.' : 'Achievement unlocked: first task complete.'); }
+let accountedSessionCount = state.sessions.length;
+let persistedPomodoroSignature = JSON.stringify(state.pomodoro || null);
+function syncStudyStreak() { if (state.sessions.length <= accountedSessionCount) return; const fresh = state.sessions.slice(accountedSessionCount).filter((session) => session.kind === 'focus'); accountedSessionCount = state.sessions.length; if (!fresh.length) return; const dayKey = (value) => { const date = new Date(value || Date.now()); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }; const days = new Set(state.studyDays); fresh.forEach((session) => days.add(dayKey(session.endedAt || session.recordedAt))); state.studyDays = [...days].sort(); const last = state.studyDays[state.studyDays.length - 1]; let streak = 0; let cursor = new Date(`${last}T12:00:00`); while (state.studyDays.includes(dayKey(cursor))) { streak += 1; cursor.setDate(cursor.getDate() - 1); } state.streak = streak; const today = dayKey(fresh[fresh.length - 1].endedAt || fresh[fresh.length - 1].recordedAt); const dayAchievement = `focus-day-${today}`; if (!state.achievements.includes(dayAchievement)) { state.achievements.push(dayAchievement); toast('Nice work! You completed a focus session today.'); } if (streak > 1) { const streakAchievement = `streak-${streak}`; if (!state.achievements.includes(streakAchievement)) { state.achievements.push(streakAchievement); toast(`A ${streak}-day study streak is taking shape.`); } } save(); }
+function timerSettings() { return state.timerSettings || {}; }
+function legacyResetTimerSettings() { state.timerSettings = { focus: 60, pomodoro: 25, shortBreak: 10, longBreak: 20, pomodoroIntervals: 4 }; timerKind = 'focus'; running = false; remaining = 60 * 60; clearTimerState(); save(); toast('Timer defaults restored.'); mountApp('profile'); }
+function openDialog(title, body, actions = '') { const old = document.querySelector('[data-app-dialog]'); old?.remove(); const modal = document.createElement('div'); modal.className = 'app-dialog-backdrop'; modal.dataset.appDialog = 'true'; modal.innerHTML = `<div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="app-dialog-title"><button class="dialog-close" data-dialog-close aria-label="Close">×</button><h2 id="app-dialog-title">${esc(title)}</h2><div>${body}</div><div class="dialog-actions">${actions}</div></div>`; document.body.append(modal); modal.querySelector('[data-dialog-close]')?.focus(); modal.addEventListener('click', (event) => { if (event.target === modal || event.target.closest('[data-dialog-close]')) modal.remove(); }); return modal; }
+function reportDialog() { const names = (state.pod?.members || []).map((member) => member.name).filter(Boolean); const body = `<p class="muted">Your report is sent privately for review.</p><div class="form-field"><label for="report-target">Participant</label><select id="report-target" class="select"><option value="">Select participant</option>${names.map((name) => `<option>${esc(name)}</option>`).join('')}</select></div><div class="form-field"><label for="report-reason">Reason</label><select id="report-reason" class="select"><option value="harassment">Harassment</option><option value="abusive language">Abusive language</option><option value="spam">Spam</option><option value="impersonation">Impersonation</option><option value="other">Other</option></select></div><div class="form-field"><label for="report-note">Additional detail <span class="muted">(optional)</span></label><textarea id="report-note" class="input" maxlength="500" rows="3" placeholder="Briefly describe what happened"></textarea></div>`; const modal = openDialog('Report a participant', body, '<button class="btn btn-ghost" data-dialog-close>Cancel</button><button class="btn btn-danger" data-submit-report>Submit report</button>'); modal.querySelector('[data-submit-report]').addEventListener('click', async () => { const submit = modal.querySelector('[data-submit-report]'); const target = modal.querySelector('#report-target').value; const category = modal.querySelector('#report-reason').value; const detail = modal.querySelector('#report-note').value.trim(); if (!target) { modal.querySelector('#report-target').focus(); return; } if (category === 'other' && !detail) { modal.querySelector('#report-note').focus(); return; } const reported = state.pod?.members?.find((member) => member.name?.toLowerCase() === target.toLowerCase()); submit.disabled = true; submit.textContent = 'Submitting…'; const saved = state.pod?.id ? await api('/reports', { method: 'POST', body: JSON.stringify({ podId: state.pod.id, reportedUserId: reported?.id || null, reason: detail ? `${category}: ${detail}` : category }) }) : null; if (saved) { modal.remove(); toast('Report submitted privately for moderator review.'); } else { submit.disabled = false; submit.textContent = 'Submit report'; toast('The report could not be submitted. Try again when the room backend is available.', 'warning'); } }); }
 const brand = () => '<div class="brand"><span class="brand-mark">P</span><span>PunkPod</span></div>';
 function landing(){return `<header class="topbar">${brand()}<nav class="nav-links"><a href="#how">How it works</a><a href="#catalog">Learning paths</a><a href="#pricing">Pricing</a></nav><div class="top-actions"><button class="btn btn-ghost" data-action="enter">Sign in</button><button class="btn btn-primary" data-action="enter">Try the workspace</button></div></header><main><section class="hero"><div><div class="eyebrow"><i></i> Find your focus people</div><h1>Study time feels better <span>together.</span></h1><p class="lead">PunkPod pairs your goals, language and learning path with a calm community that helps you show up — without the noise.</p><div class="hero-actions"><button class="btn btn-blue" data-action="enter">Build my study space →</button><button class="btn btn-ghost" data-action="demo">See the workspace</button></div><div class="hero-note">Free public study · Friendly by design · No invented social proof</div></div><div class="hero-visual"><div class="orbit"><div class="orbit-person">✦</div><div class="orbit-person">◌</div><div class="orbit-person">⌁</div><div class="orbit-person">✎</div><div class="orbit-person">+</div><div class="pod-core"><div><strong>your pod</strong><small>FOCUS TOGETHER</small></div></div></div><div class="floating-chip chip-top">6 seats · 1 goal</div><div class="floating-chip chip-bottom">● calm room, clear mind</div></div></section><section class="section" id="how"><div class="section-head"><div><div class="eyebrow">A better study loop</div><h2>Less searching.<br>More starting.</h2></div><p class="section-copy">Choose a path, tell us how you like to study, and we’ll make the next session feel easy to enter. You can be specific or go completely random.</p></div><div class="feature-grid"><article class="feature-card"><div class="mini-icon">⌁</div><h3>Match with intention</h3><p>Language, exam, subject, degree or topic — your priorities shape the room, with a genuine random mode when you want a surprise.</p></article><article class="feature-card"><div class="mini-icon">◉</div><h3>Pods that remember</h3><p>Join a public room, find a six-person pod, or keep a private group going when the chemistry feels right.</p></article><article class="feature-card"><div class="mini-icon">◷</div><h3>Progress that tells the truth</h3><p>Track focus time, breaks and each planned task separately. Two of three tasks is progress — not a fake 100%.</p></article></div></section><div class="stat-strip"><div><strong>01</strong><span>Pick your path</span></div><div><strong>02</strong><span>Find your people</span></div><div><strong>03</strong><span>Focus in rhythm</span></div><div><strong>04</strong><span>Keep the streak</span></div></div><section class="section" id="catalog"><div class="section-head"><div><div class="eyebrow">Built for many ways to learn</div><h2>One desk, many<br>directions.</h2></div><p class="section-copy">From school revision to professional exams, PunkPod keeps education paths distinct so your match feels relevant.</p></div><div class="feature-grid">${catalog.slice(0,3).map((x,i)=>`<article class="feature-card"><div class="mini-icon">${['⌘','◒','▦'][i]}</div><h3>${x.title}</h3><p>${x.desc}</p></article>`).join('')}</div></section><section class="section" id="pricing"><div class="section-head"><div><div class="eyebrow">Simple access</div><h2>Start free.<br>Go deeper when ready.</h2></div><p class="section-copy">Pricing rules are configurable in the product. This preview keeps the proposed model visible without pretending billing is live.</p></div><div class="pricing"><article class="price-card"><div class="eyebrow">Free</div><div class="price">₹0 <small>/ to begin</small></div><ul class="check-list"><li>Public study community</li><li>Basic random matching</li><li>Timer, tasks and statistics</li></ul><button class="btn btn-soft" data-action="enter">Enter free workspace</button></article><article class="price-card premium"><div class="eyebrow">Premium path</div><div class="price">₹99 <small>/ month proposed</small></div><ul class="check-list"><li>Continuing matched pods</li><li>Preferred language & subject rooms</li><li>Configurable trials and entitlements</li></ul><button class="btn btn-blue" data-action="enter">Explore the workspace</button></article></div></section></main><footer class="footer"><span>${brand()}</span><span>Made for the next focused hour.</span><span>© 2026 PunkPod</span></footer>`}
 function sidebar(active){const items=[['dashboard','⌂','Today'],['match','✦','Find a pod'],['room','◌','Study room'],['catalog','▦','Catalogue'],['stats','◷','Statistics']];return `<aside class="sidebar">${brand()}<div class="side-label">Workspace</div><nav class="side-nav">${items.map(([id,icon,label])=>`<button class="${active===id?'active':''}" data-view="${id}"><b>${icon}</b><span>${label}</span></button>`).join('')}</nav><div class="side-bottom"><div class="side-label">Account</div><nav class="side-nav"><button data-action="profile"><b>◎</b><span>Profile</span></button><button data-action="logout"><b>↪</b><span>Exit demo</span></button></nav><div class="profile-mini"><div class="avatar">${state.user.initials}</div><div><strong>${state.user.name}</strong><small>${state.user.path}</small></div></div></div></aside>`}
-function shell(view, content, title) { return `<div class="app-layout">${sidebar(view)}<section class="app-main"><header class="app-topbar"><h1>${title}</h1><div class="app-top-actions"><button class="icon-btn" data-action="theme" aria-label="Toggle theme">☼</button><button class="btn btn-primary" data-view="room">Start focus ↗</button></div></header><main class="app-content">${content}</main></section></div>`; }
+function shell(view, content, title) { return `<div class="app-layout">${sidebar(view)}<section class="app-main"><header class="app-topbar"><h1>${title}</h1><div class="app-top-actions"><button class="icon-btn" data-action="theme" aria-label="Toggle theme">☼</button><button class="btn btn-ghost" data-action="auth">Account</button><button class="btn btn-primary" data-view="room">Start focus ↗</button></div></header><main class="app-content">${content}</main></section></div>`; }
 const taskCounts = () => ({ done: state.tasks.filter((task) => task.done).length, total: state.tasks.length });
 const focusMinutes = () => state.sessions.filter((session) => session.kind === 'focus').reduce((sum, session) => sum + Number(session.minutes || 0), 0);
 const breakMinutes = () => state.sessions.filter((session) => session.kind === 'break').reduce((sum, session) => sum + Number(session.minutes || 0), 0);
-state.stats ||= [18, 32, 25, 48, 42, 61, 48];
+state.stats ||= [0, 0, 0, 0, 0, 0, 0];
 function dashboard(){const done=state.tasks.filter(t=>t.done).length,pct=Math.round(done/state.tasks.length*100);return shell('dashboard',`<section class="welcome-row"><div><div class="eyebrow"><i></i> ${state.user.language} workspace</div><h2>Good morning, ${state.user.name.split(' ')[0]}.</h2><p class="muted">Your next focused hour is closer than it looks.</p></div><button class="btn btn-blue" data-view="room">Start a 25 min block →</button></section><div class="grid-4"><div class="metric-card"><div class="metric-top"><span>Focused today</span><span>◷</span></div><strong>${Math.floor(focusMinutes()/60)}h ${focusMinutes()%60}m</strong><em>Recorded timer minutes</em></div><div class="metric-card"><div class="metric-top"><span>Goal completion</span><span>↗</span></div><strong>${pct}%</strong><em>${done} of ${state.tasks.length} tasks</em></div><div class="metric-card"><div class="metric-top"><span>Current streak</span><span>✦</span></div><strong>${state.streak} days</strong><em>Keep the rhythm</em></div><div class="metric-card"><div class="metric-top"><span>Pod status</span><span>●</span></div><strong>${state.matched?'Matched':'Open'}</strong><em>${state.matched?'Standard pod · max 6':'Find your people'}</em></div></div><div class="dash-grid"><section class="card"><div class="card-head"><div><h3>Today’s study plan</h3><p>Small, specific and honest.</p></div><button class="btn btn-soft" data-action="add-task">+ Add task</button></div><div class="goal-list">${state.tasks.map(t=>`<div class="goal ${t.done?'done':''}"><button class="goal-check" data-task="${t.id}">${t.done?'✓':''}</button><span class="goal-title">${t.title}</span><span class="goal-meta">${t.meta}</span></div>`).join('')}</div><div class="progress-bar"><i style="width:${pct}%"></i></div><div class="progress-row"><span>${done} completed · ${state.tasks.length-done} remaining</span><b>${pct}%</b></div></section><section class="card"><div class="card-head"><div><h3>Make a move</h3><p>Your shortcuts to focus.</p></div></div><div class="action-grid"><button class="action-tile" data-view="match"><span class="action-symbol">✦</span><span><b>Find a matching pod</b><span>Language, subject or random</span></span></button><button class="action-tile" data-view="room"><span class="action-symbol">◌</span><span><b>Join public study</b><span>A quiet room is already open</span></span></button><button class="action-tile" data-view="catalog"><span class="action-symbol">▦</span><span><b>Browse learning paths</b><span>Explore the catalogue</span></span></button></div></section></div><section class="card" style="margin-top:16px"><div class="card-head"><div><h3>Pod activity</h3><p>Private by default. Connect when you choose.</p></div><button class="btn btn-ghost" data-view="match">See all →</button></div><div class="activity-list"><div class="activity"><div class="avatar">RS</div><p><b>Riya Shah</b> started a 25 min block in JEE Main<time>8 minutes ago</time></p></div><div class="activity"><div class="avatar" style="background:#dff7ee">VK</div><p><b>Vikram K.</b> sent an invite to your focus pod<time>Yesterday</time></p></div></div></section>`,`Today`)}
 function match(){return shell('match',`<div class="welcome-row"><div><div class="eyebrow">Your match settings</div><h2>Find the right room.</h2><p class="muted">Be precise, or let chance put you beside someone interesting.</p></div></div><div class="matching-layout"><section class="card"><div class="card-head"><div><h3>How do you want to study?</h3><p>We prioritize your chosen mode first.</p></div></div><div class="choice-grid">${[['Random pod','A new six-person room','✦'],['Preferred match','Language + learning path','◎'],['One-to-one','A private study partner','◌'],['Private group','Invite friends, 3–6 seats','⌁']].map(([a,b,c])=>`<button class="choice ${state.selectedMode===a?'selected':''}" data-mode="${a}"><strong>${c} &nbsp;${a}</strong><small>${b}</small></button>`).join('')}</div><div class="form-grid"><div class="form-field"><label>Study language</label><select id="match-language" class="select">${['English','Telugu','Hindi','Malayalam','Kannada','Tamil'].map(l=>`<option ${state.selectedLanguage===l?'selected':''}>${l}</option>`).join('')}</select></div><div class="form-field"><label>Learning path</label><select id="match-path" class="select">${catalog.map(x=>`<option ${state.user.path===x.title?'selected':''}>${x.title}</option>`).join('')}</select></div></div><div style="margin-top:18px;display:flex;gap:9px;align-items:center"><button class="btn btn-blue" data-action="match-now">Start matching →</button><span class="muted">No profile field is mandatory for public study.</span></div></section><section class="card"><div class="card-head"><div><h3>What happens next?</h3><p>Transparent, not magical.</p></div></div><div class="goal-list"><div class="goal"><span class="action-symbol">01</span><span><b class="goal-title">We hold a safe seat</b><br><small class="muted">No duplicate joins or over-capacity pods.</small></span></div><div class="goal"><span class="action-symbol">02</span><span><b class="goal-title">We widen gently</b><br><small class="muted">If exact matches are scarce, you decide.</small></span></div><div class="goal"><span class="action-symbol">03</span><span><b class="goal-title">You enter muted</b><br><small class="muted">Camera, mic and raise-hand stay in your control.</small></span></div></div>${state.matched?`<div class="card" style="background:#eaf8f2;border-color:#c9edde;margin-top:18px"><b>Pod found · Focus Crew 04</b><p class="muted">4 of 6 seats filled · ${state.selectedLanguage} · ${state.user.path}</p><button class="btn btn-blue" data-view="room">Enter pod room →</button></div>`:''}</section></div>`,`Find a pod`)}
-function timerLabel() { return `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`; }
+function timerLabel() {
+  if (typeof timerEngine !== 'undefined' && timerEngine) return timerDisplay(timerEngine.snapshot());
+  const seconds = Math.max(0, Math.ceil(Number(remaining) || 0));
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
 function room() { const pod = state.pod; const privateKey = state.privateWith || ''; const privateMessages = state.privateMessages[privateKey] || []; return shell('room', `<div class="room-hero"><div><div class="eyebrow">Study room · ${state.room ? 'connected' : 'ready to join'}</div><h2>${state.matched ? 'Focus Crew' : 'Public study commons'}</h2><p data-pod-meta style="color:#b5c4d9;font-size:12px">Learning path: <b>${esc(pod?.learningPath || state.user.path)}</b> · ${pod ? `Pod ${esc(pod.id)} · invite ${esc(pod.invitationCode || 'local-demo')}` : 'Commons capacity: 128 seats'}</p></div><button class="btn ${state.room ? 'btn-danger' : 'btn-blue'}" data-action="${state.room ? 'leave-room' : 'join-room'}">${state.room ? 'Leave room' : 'Join muted'}</button></div><div class="room-layout"><section class="card timer-card"><div class="timer-state">${running ? `● ${timerKind === 'focus' ? 'FOCUS' : 'BREAK'} IN PROGRESS` : 'READY WHEN YOU ARE'}</div><div class="timer">${timerLabel()}</div><p class="muted">${timerKind === 'focus' ? 'Focus time' : BREAKS[state.breakMode][0]} · tracked separately</p><div class="timer-controls"><button class="btn btn-blue" data-action="${running ? 'pause' : 'start-timer'}">${running ? 'Pause' : 'Start timer'}</button><button class="btn btn-soft" data-action="reset-timer">Reset</button></div><div class="form-field" style="margin-top:18px"><label>Mode</label><select id="timer-mode" class="select"><option value="focus" ${timerKind === 'focus' ? 'selected' : ''}>Focus · 25 min</option>${Object.entries(BREAKS).map(([key, [label, minutes]]) => `<option value="${key}" ${timerKind === key ? 'selected' : ''}>${label} · ${minutes} min</option>`).join('')}</select></div></section><aside class="card"><div class="card-head"><div><h3>Room chat</h3><p>${state.room ? 'Text sync is API-ready; local fallback remains available.' : 'Join to chat'}</p></div><span class="pill" data-pod-occupancy>${podCapacityLabel(pod)}</span></div><div class="chat-list">${(privateKey ? privateMessages : state.messages).map((message, index) => `<div class="chat-message"><b>${esc(message.name || (message.me ? 'You' : 'Member'))}</b><span>${esc(message.text)}</span><div class="reactions">${Object.entries(message.reactions || {}).map(([emoji, count]) => `<button data-react="${privateKey ? `private:${privateKey}:${index}` : index}" data-emoji="${emoji}">${emoji} ${count}</button>`).join('')}<button data-react="${privateKey ? `private:${privateKey}:${index}` : index}" data-emoji="👍">＋</button></div></div>`).join('')}</div><div class="chat-tools"><button class="btn btn-soft" data-action="emoji">😀 Emoji</button><button class="btn btn-soft" data-action="private-chat">Private 1:1</button>${privateKey ? '<button class="btn btn-ghost" data-action="group-chat">← Back to group</button>' : ''}</div><form id="chat-form" class="chat-form"><input id="chat-input" class="input" placeholder="Write a message…"><button class="btn btn-blue">Send</button></form><div id="emoji-picker" class="emoji-picker" hidden>😀 🎯 🔥 💪 ✨ 👍 ❤️ 🙌</div></aside></div>`, 'Study room'); }
 function catalogue() { return shell('catalog', `<div class="welcome-row"><div><div class="eyebrow">Living catalogue</div><h2>Find your learning path.</h2></div></div><div class="catalog-toolbar"><input class="input" id="catalog-search" placeholder="Search exams, degrees, subjects…"><select class="select" id="catalog-filter"><option>All pathways</option><option>Exam</option><option>Degree</option><option>Career</option><option>Pathway</option></select></div><div class="catalog-grid" id="catalog-grid">${catalog.map((entry) => `<article class="catalog-item" data-catalog="${esc(`${entry.title} ${entry.tags.join(' ')}`.toLowerCase())}" data-type="${entry.type}"><span class="tag">${entry.type}</span><h3>${esc(entry.title)}</h3><p>${esc(entry.desc)}</p><div class="tag-row">${entry.tags.map((tag) => `<span class="pill">${esc(tag)}</span>`).join('')}</div></article>`).join('')}</div>`, 'Catalogue'); }
 function stats(){return shell('stats',`<div class="welcome-row"><div><div class="eyebrow">Your real numbers</div><h2>Progress, without the theatre.</h2><p class="muted">Timer data and self-reported task completion stay separate.</p></div></div><div class="stats-grid"><section class="card"><div class="card-head"><div><h3>Focus minutes</h3><p>Recorded focus time with an illustrative weekly pattern</p></div><b style="color:var(--blue)">${focusMinutes()} min</b></div><div class="bars">${state.stats.map((n,i)=>`<div class="bar-wrap"><div class="bar" style="height:${Math.max(8,n*1.8)}px"></div><span>${['M','T','W','T','F','S','S'][i]}</span></div>`).join('')}</div></section><section class="card"><div class="card-head"><div><h3>Session summary</h3><p>This week</p></div><span class="pill">On track</span></div><div class="goal-list"><div class="goal"><span class="action-symbol">◷</span><span><b class="goal-title">${focusMinutes()} min focused</b><br><small class="muted">Completed focus timers recorded in this browser</small></span></div><div class="goal"><span class="action-symbol">✓</span><span><b class="goal-title">${state.tasks.filter(t=>t.done).length} ${state.tasks.filter(t=>t.done).length===1?"task":"tasks"} completed</b><br><small class="muted">Marked by you</small></span></div><div class="goal"><span class="action-symbol">⌁</span><span><b class="goal-title">${state.streak} day streak</b><br><small class="muted">Consistency is a superpower</small></span></div></div></section></div><section class="card" style="margin-top:16px"><div class="card-head"><div><h3>Example study breakdown</h3><p>Illustrative percentages; subject-level session tracking is not connected yet.</p></div><button class="btn btn-soft" data-action="export">Export summary</button></div><div class="grid-4"><div class="metric-card"><span class="muted">Physics</span><strong>42%</strong></div><div class="metric-card"><span class="muted">Chemistry</span><strong>31%</strong></div><div class="metric-card"><span class="muted">Mathematics</span><strong>27%</strong></div><div class="metric-card"><span class="muted">Break time</span><strong>${state.breaks}m</strong></div></div></section>`,`Statistics`)}
@@ -53,27 +368,849 @@ function mountLanding() { document.querySelector('#app').innerHTML = landing(); 
 function renderMessages(messages, privateKey = '') { return messages.map((message, index) => `<div class="chat-message"><b>${esc(message.name || (message.me ? 'You' : 'Member'))}</b><span>${esc(message.text)}</span><div class="reactions">${Object.entries(message.reactions || {}).map(([emoji, count]) => `<button type="button" data-react="${privateKey ? `private:${privateKey}:${index}` : index}" data-emoji="${esc(emoji)}" aria-label="React with ${esc(emoji)}">${esc(emoji)} ${count}</button>`).join('')}<button type="button" data-react="${privateKey ? `private:${privateKey}:${index}` : index}" data-emoji="👍" aria-label="Like message">👍</button></div></div>`).join(''); }
 function addTimerControls() { const controls = document.querySelector('.timer-controls'); if (!controls || controls.querySelector('[data-timer-extra]')) return; for (const [label, type] of [['Finish', 'finish-timer'], ['Skip', 'skip-timer']]) { const button = document.createElement('button'); button.className = 'btn btn-soft'; button.dataset.timerExtra = 'true'; button.textContent = label; button.addEventListener('click', () => type === 'finish-timer' ? finishTimer() : skipTimer()); controls.append(button); } }
 function profile() { return shell('profile', `<div class="welcome-row"><div><div class="eyebrow">Private profile settings</div><h2>Your study identity.</h2><p class="muted">Age, gender and matching preferences are used only where needed and are not shown in the room member list.</p></div></div><section class="card"><div class="form-grid"><div class="form-field"><label>Display name</label><input class="input" id="profile-name" value="${esc(state.user.name)}" maxlength="80"></div><div class="form-field"><label>Age · optional, 13+</label><input class="input" id="profile-age" type="number" min="13" max="120" placeholder="Optional"></div><div class="form-field"><label>Gender · private</label><select class="select" id="profile-gender"><option value="unspecified">Prefer not to say</option><option value="female">Woman</option><option value="male">Man</option><option value="nonbinary">Non-binary</option></select></div><div class="form-field"><label>Women-only 1:1 preference</label><select class="select" id="profile-preference"><option value="any">No preference</option><option value="women-only">Women-only study partner</option></select></div><div class="form-field full"><label>Cartoon avatar</label><div class="tag-row"><button class="choice selected" data-avatar="avatar_01">✦ Avatar one</button><button class="choice" data-avatar="avatar_02">◌ Avatar two</button><button class="choice" data-avatar="avatar_03">⌁ Avatar three</button></div><small class="muted">Upload is intentionally not enabled in this MVP; no private file is stored.</small></div></div><div style="display:flex;gap:9px;align-items:center;margin-top:20px"><button class="btn btn-blue" data-action="save-profile">Save profile</button><span class="muted">Your selected learning path remains: ${esc(state.user.path)}</span></div></section>`, 'Profile'); }
-async function reportUser() { const target = prompt('Report which participant? Enter their visible name.'); if (!target?.trim()) return; const reason = prompt('Reason: harassment, abusive language, spam, impersonation, or other'); if (!reason?.trim()) return; const reported = state.pod?.members?.find((member) => member.name?.toLowerCase() === target.trim().toLowerCase()); const saved = state.pod?.id ? await api('/reports', { method: 'POST', body: JSON.stringify({ podId: state.pod.id, reportedUserId: reported?.id || null, reason: reason.trim() }) }) : null; toast(saved ? 'Report submitted privately for moderator review.' : 'This room is local; the report will be sent when a backend room is available.', saved ? 'success' : 'warning'); }
-function mountApp(view = 'dashboard') { clearInterval(syncTimer); document.querySelector('#app').innerHTML = ({ dashboard, match, room, catalog: catalogue, stats, profile }[view] || dashboard)(); bind(); if (view === 'match') { const control = document.createElement('div'); control.className = 'form-field'; control.style.marginTop = '12px'; control.innerHTML = '<label>One-to-one safety preference</label><select id="matching-preference" class="select"><option value="any">Any compatible study partner</option><option value="women-only">Women-only study partner</option></select><small class="muted">Only applies to one-to-one matching. No silent fallback if unavailable.</small>'; document.querySelector('.choice-grid')?.after(control); const select = control.querySelector('select'); select.value = state.matchingPreference || 'any'; select.addEventListener('change', () => { state.matchingPreference = select.value; save(); }); } if (view === 'room') { addTimerControls(); const reportButton = document.createElement('button'); reportButton.className = 'btn btn-danger'; reportButton.dataset.reportUser = 'true'; reportButton.textContent = 'Report a participant'; document.querySelector('.room-layout aside')?.prepend(reportButton); } if (view === 'room' && state.pod?.id) { syncPodDetails(); } if (view === 'room' && state.room && state.pod?.id) { syncRoomMessages(); if (state.privateWith) syncPrivateMessages(); syncTimer = setInterval(() => { syncRoomMessages(); if (state.privateWith) syncPrivateMessages(); }, 5000); } }
+async function reportUser() { reportDialog(); }
+function updateProfileMediaCopy() {
+  const upload = document.querySelector('.avatar-upload');
+  if (!upload) return;
+  const help = upload.querySelector('small');
+  if (help) help.textContent = 'Signed-in users can upload a private PNG, JPEG, or WebP photo; the local avatar remains available if the server is unavailable.';
+  let remove = upload.querySelector('[data-remove-avatar]');
+  if (!remove) {
+    remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn btn-soft';
+    remove.dataset.removeAvatar = 'true';
+    remove.textContent = 'Remove uploaded photo';
+    remove.addEventListener('click', async () => {
+      const hadRemotePhoto = Boolean(state.user.avatarPhotoUrl);
+      remove.disabled = true;
+      const deleted = hadRemotePhoto ? await api('/profile/photo', { method: 'DELETE' }) : { ok: true };
+      if (deleted?.ok) {
+        state.user.avatarPhotoUrl = null;
+        state.user.avatarImage = null;
+        state.user.avatarId = 'avatar_01';
+        save();
+        remove.hidden = true;
+        toast('Uploaded photo removed.');
+      } else {
+        remove.disabled = false;
+        toast('The uploaded photo could not be removed.', 'warning');
+      }
+    });
+    upload.append(remove);
+  }
+  remove.hidden = !state.user.avatarPhotoUrl && !state.user.avatarImage;
+}
+function normalizeStatsFallback() { const grid = document.querySelector('.stats-grid'); if (!grid || grid.textContent.includes('actual activity')) return; [...grid.querySelectorAll('.card')].find((card) => card.textContent.includes('Example study breakdown'))?.remove(); const description = grid.querySelector('.card-head p'); if (description) description.textContent = 'Recorded focus time from this browser when the API is unavailable.'; grid.querySelectorAll('.bars .bar').forEach((bar) => { bar.style.height = '8px'; }); }
+function enhanceDashboard() { const plan = document.querySelector('.dash-grid .card'); if (!plan) return; const heading = plan.querySelector('.card-head'); if (heading && !plan.querySelector('#task-period')) { const selector = document.createElement('select'); selector.id = 'task-period'; selector.className = 'select task-period'; selector.setAttribute('aria-label', 'Task period'); selector.innerHTML = Object.entries(PERIODS).map(([key, label]) => `<option value="${key}">${label}</option>`).join(''); selector.value = state.taskPeriod; heading.append(selector); selector.addEventListener('change', () => { state.taskPeriod = selector.value; save(); enhanceDashboard(); }); } const list = plan.querySelector('.goal-list'); if (!list) return; const tasks = state.tasks.filter((task) => (task.period || 'today') === state.taskPeriod); const done = tasks.filter((task) => task.done).length; const pct = tasks.length ? Math.round(done / tasks.length * 100) : 0; list.innerHTML = tasks.length ? tasks.map((task) => `<div class="goal ${task.done ? 'done' : ''}"><button class="goal-check" data-task="${task.id}">${task.done ? '✓' : ''}</button><span class="goal-title">${esc(task.title)}</span><span class="goal-meta">${esc(task.meta || '')}</span></div>`).join('') : '<p class="muted">No tasks in this period yet.</p>'; const progress = plan.querySelector('.progress-bar i'); if (progress) progress.style.width = `${pct}%`; const progressRow = plan.querySelector('.progress-row'); if (progressRow) progressRow.innerHTML = `<span>${done} completed · ${tasks.length - done} remaining</span><b>${pct}%</b>`; list.querySelectorAll('[data-task]').forEach((el) => el.addEventListener('click', async () => { const task = state.tasks.find((item) => item.id == el.dataset.task); if (!task) return; task.done = !task.done; task.completed = task.done ? 1 : 0; save(); const remote = await api(`/tasks/${encodeURIComponent(task.id)}`, { method: 'PATCH', body: JSON.stringify({ completed: task.done }) }); if (remote) { task.completedAt = remote.completedAt; } if (task.done) achievement('task-complete'); mountApp('dashboard'); })); }
+function enhanceProfile() { const card = document.querySelector('#profile-name')?.closest('.card'); if (!card || card.querySelector('[data-timer-settings]')) return; const settings = timerSettings(); const panel = document.createElement('section'); panel.className = 'timer-settings card'; panel.dataset.timerSettings = 'true'; panel.innerHTML = `<div class="card-head"><div><h3>Timer defaults</h3><p>Standard focus starts at 60 minutes. Changes stay in this browser.</p></div></div><div class="form-grid"><div class="form-field"><label for="timer-focus">Standard focus (minutes)</label><input class="input" id="timer-focus" type="number" min="1" max="1440" value="${settings.focus}"></div><div class="form-field"><label for="timer-pomodoro">Pomodoro focus</label><input class="input" id="timer-pomodoro" type="number" min="1" max="1440" value="${settings.pomodoro}"></div><div class="form-field"><label for="timer-short">Short break</label><input class="input" id="timer-short" type="number" min="1" max="1440" value="${settings.shortBreak}"></div><div class="form-field"><label for="timer-long">Long break</label><input class="input" id="timer-long" type="number" min="1" max="1440" value="${settings.longBreak}"></div><div class="form-field"><label for="timer-intervals">Pomodoro intervals</label><input class="input" id="timer-intervals" type="number" min="1" max="12" value="${settings.pomodoroIntervals}"></div></div><div class="dialog-actions"><button class="btn btn-blue" data-action="save-timer-settings">Save timer settings</button><button class="btn btn-soft" data-action="reset-timer-settings">Restore defaults</button></div>`; card.after(panel); const upload = document.createElement('div'); upload.className = 'avatar-upload'; upload.innerHTML = `<label for="profile-avatar-upload">Optional image avatar</label><input id="profile-avatar-upload" type="file" accept="image/*"><small class="muted">Stored locally in this browser; it is not a secure server upload.</small>`; card.querySelector('.form-grid')?.append(upload); }
+function enhanceLearningProfiles() {
+  const card = document.querySelector('#profile-name')?.closest('.card');
+  if (!card || document.querySelector('[data-learning-profiles-panel]')) return;
+  const panel = document.createElement('section');
+  panel.className = 'card learning-profiles-panel';
+  panel.dataset.learningProfilesPanel = 'true';
+  const profiles = state.learningProfiles;
+  panel.innerHTML = `<div class="card-head"><div><h3>Learning profiles</h3><p>Tell PunkPod what you study once. Add another profile when your degree and exam preparation are both active.</p></div><button class="btn btn-soft" type="button" data-learning-profile-add>+ Add profile</button></div><div class="learning-profile-list">${profiles.length ? profiles.map((profile) => `<article class="learning-profile-row ${profile.id === currentLearningProfile()?.id ? 'active' : ''}"><div><strong>${esc(profile.profileName || 'Learning profile')}</strong><p class="muted">${esc(learningProfileSummary(profile))}</p><small class="muted">${esc((profile.languagePreferences || ['English']).join(', '))} · ${esc(profile.sessionGoal || 'quiet co-study')}${profile.isDefault ? ' · Default' : ''}</small></div><div class="learning-profile-actions"><button class="btn btn-ghost" type="button" data-learning-profile-switch="${esc(profile.id)}">Use</button><button class="btn btn-soft" type="button" data-learning-profile-edit="${esc(profile.id)}">Edit</button>${profiles.length > 1 ? `<button class="btn btn-danger" type="button" data-learning-profile-delete="${esc(profile.id)}">Remove</button>` : ''}</div></article>`).join('') : '<p class="muted">No saved learning profile yet. Complete setup before finding your first pod.</p>'}</div><button type="button" class="btn btn-ghost" data-request-taxonomy>Request a missing course or examination</button>`;
+  card.after(panel);
+  panel.querySelector('[data-learning-profile-add]')?.addEventListener('click', () => openLearningWizard({ afterSave: 'profile' }));
+  panel.querySelectorAll('[data-learning-profile-edit]').forEach((button) => button.addEventListener('click', () => { const profile = state.learningProfiles.find((item) => item.id === button.dataset.learningProfileEdit); if (profile) openLearningWizard({ profile, afterSave: 'profile' }); }));
+  panel.querySelectorAll('[data-learning-profile-switch]').forEach((button) => button.addEventListener('click', async () => { const profile = state.learningProfiles.find((item) => item.id === button.dataset.learningProfileSwitch); if (!profile) return; state.activeLearningProfileId = profile.id; state.user.language = profile.languagePreferences?.[0] || state.user.language; state.user.path = learningProfileSummary(profile); save(); const saved = await api(`/learning-profiles/${encodeURIComponent(profile.id)}/default`, { method: 'POST' }); if (saved) await syncLearningProfiles(); mountApp('profile'); toast('Default learning profile updated.'); }));
+  panel.querySelectorAll('[data-learning-profile-delete]').forEach((button) => button.addEventListener('click', async () => { const profile = state.learningProfiles.find((item) => item.id === button.dataset.learningProfileDelete); if (!profile || !confirm(`Remove ${profile.profileName || 'this learning profile'}?`)) return; const deleted = String(profile.id).startsWith('local-') ? { ok: true } : await api(`/learning-profiles/${encodeURIComponent(profile.id)}`, { method: 'DELETE' }); if (!deleted?.ok) { toast('The profile could not be removed.', 'warning'); return; } state.learningProfiles = state.learningProfiles.filter((item) => item.id !== profile.id); state.activeLearningProfileId = currentLearningProfile()?.id || null; save(); mountApp('profile'); toast('Learning profile removed.'); }));
+  panel.querySelector('[data-request-taxonomy]')?.addEventListener('click', requestMissingTaxonomy);
+}
+
+function enhanceMatch() {
+  const layout = document.querySelector('.matching-layout');
+  if (!layout || document.querySelector('[data-learning-match-panel]')) return;
+  const profile = currentLearningProfile();
+  const panel = document.createElement('section');
+  panel.className = 'card learning-match-panel';
+  panel.dataset.learningMatchPanel = 'true';
+  const candidates = profile ? [profile.primarySubject, ...(profile.interests || [])].filter(Boolean) : [];
+  const subjectOptions = candidates.filter((node, index, list) => list.findIndex((item) => item.id === node.id) === index);
+  panel.innerHTML = `<div class="card-head"><div><h3>Saved learning context</h3><p>Use your profile automatically, or change the focus for this session only.</p></div><button class="btn btn-ghost" type="button" data-learning-profile-edit-link>Edit profile</button></div><div class="form-grid"><div class="form-field"><label for="match-profile">Current learning profile</label><select id="match-profile" class="select">${state.learningProfiles.map((item) => `<option value="${esc(item.id)}" ${item.id === profile?.id ? 'selected' : ''}>${esc(item.profileName || learningProfileSummary(item))}</option>`).join('') || '<option value="">No saved profile yet</option>'}</select></div><div class="form-field"><label for="match-session-subject">Subject for this session <span class="muted">(optional override)</span></label><select id="match-session-subject" class="select"><option value="">Use primary subject</option>${subjectOptions.map((node) => `<option value="${esc(node.id)}">${esc(nodePathLabel(node))}</option>`).join('')}</select></div></div><p class="muted" data-match-profile-summary>${profile ? `Primary focus: ${esc(nodeLabel(profile.primarySubject))} · ${esc((profile.languagePreferences || ['English']).join(', '))} · ${esc(profile.sessionGoal || 'quiet co-study')}` : 'Complete a learning profile to get context-aware recommendations.'}</p>`;
+  layout.prepend(panel);
+  panel.querySelector('[data-learning-profile-edit-link]')?.addEventListener('click', () => { if (profile) openLearningWizard({ profile, afterSave: 'match' }); else openLearningWizard({ afterSave: 'match' }); });
+  panel.querySelector('#match-profile')?.addEventListener('change', async (event) => { state.activeLearningProfileId = event.target.value; const selected = state.learningProfiles.find((item) => item.id === state.activeLearningProfileId); if (selected) { state.user.language = selected.languagePreferences?.[0] || state.user.language; state.user.path = learningProfileSummary(selected); } save(); mountApp('match'); });
+}
+
+function legacyEnhanceRoom() { const roomCard = document.querySelector('.timer-card'); if (!roomCard || roomCard.querySelector('[data-pomodoro-start]')) return; const focusOption = roomCard.querySelector('#timer-mode option[value="focus"]'); if (focusOption) focusOption.textContent = `Focus · ${timerSettings().focus} min`; const button = document.createElement('button'); button.className = 'btn btn-soft'; button.dataset.pomodoroStart = 'true'; button.textContent = 'Start Pomodoro'; roomCard.querySelector('.timer-controls')?.append(button); button.addEventListener('click', startPomodoro); }
+function mountApp(view = 'dashboard') { clearInterval(syncTimer); document.querySelector('#app').innerHTML = ({ dashboard, match, room, catalog: catalogue, stats, profile }[view] || dashboard)(); bind(); if (view === 'dashboard') enhanceDashboard(); if (view === 'profile') enhanceProfile(); if (view === 'room') { enhanceRoom(); addTimerControls(); const reportButton = document.createElement('button'); reportButton.className = 'btn btn-danger'; reportButton.dataset.reportUser = 'true'; reportButton.textContent = 'Report a participant'; document.querySelector('.room-layout aside')?.prepend(reportButton); } if (view === 'match') { const control = document.createElement('div'); control.className = 'form-field'; control.style.marginTop = '12px'; control.innerHTML = '<label>One-to-one safety preference</label><select id="matching-preference" class="select"><option value="any">Any compatible study partner</option><option value="women-only">Women-only study partner</option></select><small class="muted">Only applies to one-to-one matching. No silent fallback if unavailable.</small>'; document.querySelector('.choice-grid')?.after(control); const select = control.querySelector('select'); select.value = state.matchingPreference || 'any'; select.addEventListener('change', () => { state.matchingPreference = select.value; save(); }); } if (view === 'room' && state.pod?.id) { syncPodDetails(); } if (view === 'room' && state.room && state.pod?.id) { syncRoomMessages(); if (state.privateWith) syncPrivateMessages(); syncTimer = setInterval(() => { syncRoomMessages(); if (state.privateWith) syncPrivateMessages(); }, 5000); } }
 function bindReactions(list) { list?.querySelectorAll('[data-react]').forEach((el) => el.addEventListener('click', () => react(el.dataset.react, el.dataset.emoji))); }
 async function syncRoomMessages() { const rows = await api(`/pods/${encodeURIComponent(state.pod.id)}/messages`); if (!Array.isArray(rows)) return; state.messages = rows.map((row) => ({ id: row.id, name: row.name, text: row.text, me: row.userId === 'demo-user', reactions: Object.fromEntries((row.reactions || []).map((reaction) => [reaction.emoji, reaction.count])) })); save(); const list = document.querySelector('.chat-list'); if (list && !state.privateWith) { list.innerHTML = renderMessages(state.messages); bindReactions(list); } }
 async function syncPrivateMessages() { const key = state.privateWith; const userId = state.privateUserId; if (!key || !userId || !state.pod?.id) return; const rows = await api(`/pods/${encodeURIComponent(state.pod.id)}/direct-messages/${encodeURIComponent(userId)}`); if (!Array.isArray(rows)) return; state.privateMessages[key] = rows.map((row) => ({ id: row.id, name: row.fromUserId === 'demo-user' ? 'You' : key, text: row.text, me: row.fromUserId === 'demo-user', reactions: {} })); save(); const list = document.querySelector('.chat-list'); if (list && state.privateWith === key) { list.innerHTML = renderMessages(state.privateMessages[key], key); bindReactions(list); } }
 function setupEmojiPicker() { const picker = document.querySelector('#emoji-picker'); if (!picker) return; if (!picker.querySelector('button')) picker.innerHTML = ['👍', '❤️', '😂', '🎉', '🔥', '💡'].map((emoji) => `<button type="button" data-emoji="${emoji}" aria-label="Insert ${emoji}">${emoji}</button>`).join(''); picker.querySelectorAll('button').forEach((button) => { if (button.dataset.bound) return; button.dataset.bound = 'true'; button.addEventListener('click', () => { const input = document.querySelector('#chat-input'); if (!input) return; const emoji = button.dataset.emoji; const start = input.selectionStart ?? input.value.length; const end = input.selectionEnd ?? input.value.length; input.value = `${input.value.slice(0, start)}${emoji}${input.value.slice(end)}`; input.focus(); input.setSelectionRange(start + emoji.length, start + emoji.length); }); }); }
 function bind() { setupEmojiPicker(); document.querySelectorAll('[data-view]').forEach((el) => el.addEventListener('click', () => mountApp(el.dataset.view))); document.querySelectorAll('[data-action]').forEach((el) => el.addEventListener('click', () => action(el.dataset.action))); document.querySelectorAll('[data-mode]').forEach((el) => el.addEventListener('click', () => { state.selectedMode = el.dataset.mode; save(); mountApp('match'); })); document.querySelectorAll('[data-avatar]').forEach((el) => el.addEventListener('click', () => { state.user.avatarId = el.dataset.avatar; document.querySelectorAll('[data-avatar]').forEach((button) => button.classList.toggle('selected', button === el)); })); document.querySelectorAll('[data-task]').forEach((el) => el.addEventListener('click', () => { const task = state.tasks.find((item) => item.id == el.dataset.task); task.done = !task.done; save(); mountApp('dashboard'); })); document.querySelectorAll('[data-react]').forEach((el) => el.addEventListener('click', () => react(el.dataset.react, el.dataset.emoji))); document.querySelector('#chat-form')?.addEventListener('submit', sendMessage); document.querySelector('#catalog-search')?.addEventListener('input', filterCatalog); document.querySelector('#catalog-filter')?.addEventListener('change', filterCatalog); document.querySelector('#timer-mode')?.addEventListener('change', (event) => setTimerMode(event.target.value)); }
 function filterCatalog() { const query = (document.querySelector('#catalog-search').value || '').toLowerCase(); const filter = document.querySelector('#catalog-filter').value.toLowerCase(); document.querySelectorAll('[data-catalog]').forEach((el) => { el.style.display = el.dataset.catalog.includes(query) && (filter === 'all pathways' || el.dataset.type === filter) ? 'block' : 'none'; }); }
-function setTimerMode(mode) { clearInterval(timer); running = false; timerKind = mode === 'focus' ? 'focus' : (BREAKS[mode] ? mode : 'custom'); state.breakMode = timerKind === 'focus' ? state.breakMode : timerKind; remaining = timerDuration(timerKind); timerElapsed = 0; timerStartedAt = null; saveTimer(); mountApp('room'); }
-async function recordTimer(startedAt = timerStartedAt || new Date(Date.now() - timerDuration(timerKind) * 1000).toISOString()) { const endedAt = new Date().toISOString(); const kind = timerKind === 'focus' ? 'focus' : 'break'; const minutes = Math.floor(timerDuration(timerKind) / 60); const session = { kind, minutes, startedAt, endedAt, breakCategory: kind === 'break' ? timerKind : null, recordedAt: endedAt }; state.sessions.push(session); state.streak = Math.max(state.streak, 1); save(); const saved = await api('/focus-sessions', { method: 'POST', body: JSON.stringify({ startedAt, endedAt, kind, minutes, breakCategory: session.breakCategory }) }); toast(saved ? `${kind === 'focus' ? 'Focus' : 'Break'} complete. Synced.` : `${kind === 'focus' ? 'Focus' : 'Break'} complete. Recorded locally.`, saved ? 'success' : 'warning'); }
-function completeTimer() { if (!running && remaining > 0) return; clearInterval(timer); remaining = 0; running = false; const startedAt = timerStartedAt; const completedKind = timerKind; const completedSeconds = timerElapsed; clearTimerState(); if (completedKind === 'focus') { saveFocusReminderState(); maybeShowFocusReminder(); } else if (completedSeconds >= 5 * 60) { continuousFocusSeconds = 0; focusReminderShown = false; focusReminderLastShown = 0; saveFocusReminderState(); closeFocusReminder(); } recordTimer(startedAt); }
-function startTimer() { if (remaining <= 0) remaining = timerDuration(timerKind); if (!timerStartedAt) timerStartedAt = new Date(Date.now() - timerElapsed * 1000).toISOString(); running = true; saveTimer(); clearInterval(timer); timer = setInterval(() => { remaining -= 1; timerElapsed += 1; if (timerKind === 'focus') { continuousFocusSeconds += 1; saveFocusReminderState(); maybeShowFocusReminder(); } if (remaining <= 0) completeTimer(); else saveTimer(); const el = document.querySelector('.timer'); if (el) el.textContent = timerLabel(); }, 1000); mountApp('room'); }
-function pauseTimer() { running = false; clearInterval(timer); saveTimer(); mountApp('room'); }
-function resetTimer() { clearInterval(timer); running = false; remaining = timerDuration(timerKind); clearTimerState(); saveTimer(); mountApp('room'); }
-function finishTimer() { if (remaining <= 0) completeTimer(); else { clearInterval(timer); running = false; remaining = timerDuration(timerKind); clearTimerState(); saveTimer(); mountApp('room'); toast('Incomplete timer discarded.'); } }
-function skipTimer() { clearInterval(timer); running = false; remaining = timerDuration(timerKind); clearTimerState(); saveTimer(); mountApp('room'); toast('Timer skipped. Nothing was recorded.'); }
+function legacySetTimerMode(mode) { clearInterval(timer); running = false; timerKind = mode === 'focus' ? 'focus' : (BREAKS[mode] ? mode : 'custom'); state.breakMode = timerKind === 'focus' ? state.breakMode : timerKind; remaining = timerDuration(timerKind); timerElapsed = 0; timerStartedAt = null; saveTimer(); mountApp('room'); }
+async function recordTimer(startedAt = timerStartedAt || new Date(Date.now() - timerDuration(timerKind) * 1000).toISOString()) { const endedAt = new Date().toISOString(); const kind = timerKind === 'focus' || timerKind === 'pomodoro' ? 'focus' : 'break'; const minutes = Math.floor(timerDuration(timerKind) / 60); const session = { kind, minutes, startedAt, endedAt, breakCategory: kind === 'break' ? timerKind : null, recordedAt: endedAt }; state.sessions.push(session); state.streak = Math.max(state.streak, 1); save(); const saved = await api('/focus-sessions', { method: 'POST', body: JSON.stringify({ startedAt, endedAt, kind, minutes, breakCategory: session.breakCategory }) }); toast(saved ? `${kind === 'focus' ? 'Focus' : 'Break'} complete. Synced.` : `${kind === 'focus' ? 'Focus' : 'Break'} complete. Recorded locally.`, saved ? 'success' : 'warning'); }
+function legacyRenderPomodoroOverlay() { let overlay = document.querySelector('[data-pomodoro-overlay]'); if (!overlay) { overlay = document.createElement('div'); overlay.className = 'pomodoro-overlay'; overlay.dataset.pomodoroOverlay = 'true'; overlay.innerHTML = `<div class="pomodoro-chamber"><div class="eyebrow"><i></i> Pomodoro chamber</div><h2 data-pomodoro-title>Focus interval</h2><div class="pomodoro-ring"><div class="pomodoro-countdown" data-pomodoro-countdown></div></div><p class="muted" data-pomodoro-cycle></p><div class="timer-controls"><button class="btn btn-blue" data-pomodoro-pause>Pause</button><button class="btn btn-soft" data-pomodoro-skip>Skip break</button><button class="btn btn-danger" data-pomodoro-end>End session</button><button class="btn btn-ghost" data-pomodoro-exit>Exit overlay</button></div></div>`; document.body.append(overlay); overlay.addEventListener('click', (event) => { if (event.target.closest('[data-pomodoro-pause]')) running ? pauseTimer() : startTimer(); if (event.target.closest('[data-pomodoro-skip]')) { state.pomodoro.phase = 'focus'; timerKind = 'pomodoro'; remaining = timerDuration('pomodoro'); timerElapsed = 0; running = false; saveTimer(); legacyRenderPomodoroOverlay(); } if (event.target.closest('[data-pomodoro-end]')) { skipTimer(); overlay.remove(); } if (event.target.closest('[data-pomodoro-exit]')) overlay.remove(); }); } const settings = timerSettings(); const cycle = state.pomodoro || { cycle: 1, phase: 'focus' }; overlay.querySelector('[data-pomodoro-title]').textContent = cycle.phase === 'break' ? 'Recovery break' : 'Focus interval'; overlay.querySelector('[data-pomodoro-countdown]').textContent = timerLabel(); overlay.querySelector('[data-pomodoro-cycle]').textContent = `Cycle ${cycle.cycle} of ${settings.pomodoroIntervals}`; overlay.querySelector('[data-pomodoro-pause]').textContent = running ? 'Pause' : 'Resume'; }
+function legacyStartPomodoro() { clearInterval(timer); timerKind = 'pomodoro'; state.pomodoro ||= { cycle: 1, phase: 'focus' }; if (state.pomodoro.phase === 'break') timerKind = 'short'; remaining = remaining > 0 && timerKind === 'pomodoro' ? remaining : timerDuration(timerKind); timerElapsed = 0; running = false; legacyRenderPomodoroOverlay(); startTimer(); }
+function legacyCompleteTimer() { if (!running && remaining > 0) return; clearInterval(timer); remaining = 0; running = false; const startedAt = timerStartedAt; const completedKind = timerKind; const completedSeconds = timerElapsed; const pomodoroActive = Boolean(state.pomodoro && document.querySelector('[data-pomodoro-overlay]')); clearTimerState(); if (completedKind === 'focus' || completedKind === 'pomodoro') { achievement('focus-complete'); saveFocusReminderState(); maybeShowFocusReminder(); } else if (completedSeconds >= 5 * 60) { continuousFocusSeconds = 0; focusReminderShown = false; focusReminderLastShown = 0; saveFocusReminderState(); closeFocusReminder(); } recordTimer(startedAt); if (completedKind === 'pomodoro' || pomodoroActive) { const settings = timerSettings(); state.pomodoro ||= { cycle: 1, phase: 'focus' }; if (state.pomodoro.phase === 'focus') { state.pomodoro.phase = 'break'; timerKind = state.pomodoro.cycle === settings.pomodoroIntervals ? 'long' : 'short'; } else { state.pomodoro.cycle = state.pomodoro.cycle >= settings.pomodoroIntervals ? 1 : state.pomodoro.cycle + 1; state.pomodoro.phase = 'focus'; timerKind = 'pomodoro'; } remaining = timerDuration(timerKind); timerElapsed = 0; saveTimer(); legacyRenderPomodoroOverlay(); } }
+function legacyStartTimer() { if (remaining <= 0) remaining = timerDuration(timerKind); if (!timerStartedAt) timerStartedAt = new Date(Date.now() - timerElapsed * 1000).toISOString(); running = true; saveTimer(); clearInterval(timer); timer = setInterval(() => { remaining -= 1; timerElapsed += 1; if (timerKind === 'focus' || timerKind === 'pomodoro') { continuousFocusSeconds += 1; saveFocusReminderState(); maybeShowFocusReminder(); } if (remaining <= 0) legacyCompleteTimer(); else saveTimer(); const el = document.querySelector('.timer'); if (el) el.textContent = timerLabel(); const overlay = document.querySelector('[data-pomodoro-overlay]'); if (overlay) legacyRenderPomodoroOverlay(); }, 1000); if (timerKind === 'pomodoro' || document.querySelector('[data-pomodoro-overlay]')) legacyRenderPomodoroOverlay(); else mountApp('room'); }
+function legacyPauseTimer() { running = false; clearInterval(timer); saveTimer(); if (document.querySelector('[data-pomodoro-overlay]')) legacyRenderPomodoroOverlay(); else mountApp('room'); }
+function legacyResetTimer() { clearInterval(timer); running = false; remaining = timerDuration(timerKind); clearTimerState(); saveTimer(); mountApp('room'); }
+function legacyFinishTimer() { if (remaining <= 0) legacyCompleteTimer(); else { clearInterval(timer); running = false; remaining = timerDuration(timerKind); clearTimerState(); saveTimer(); mountApp('room'); toast('Incomplete timer discarded.'); } }
+function legacySkipTimer() { clearInterval(timer); running = false; remaining = timerDuration(timerKind); clearTimerState(); saveTimer(); mountApp('room'); toast('Timer skipped. Nothing was recorded.'); }
 async function react(target, emoji) { const [scope, key, index] = target.startsWith('private:') ? target.split(':') : ['group', '', target]; const list = scope === 'private' ? (state.privateMessages[key] || []) : state.messages; const message = list[Number(index)]; if (!message) return; message.reactions ||= {}; message.reactions[emoji] = (message.reactions[emoji] || 0) + 1; save(); if (scope === 'group' && state.pod?.id && message.id) await api(`/pods/${encodeURIComponent(state.pod.id)}/messages/${encodeURIComponent(message.id)}/reactions`, { method: 'POST', body: JSON.stringify({ emoji }) }); mountApp('room'); }
 async function sendMessage(event) { event.preventDefault(); const input = document.querySelector('#chat-input'); const text = input?.value.trim(); if (!text) return; const key = state.privateWith; const message = { id: Date.now(), name: 'You', text, me: true, reactions: {} }; if (key) { (state.privateMessages[key] ||= []).push(message); if (state.pod?.id && state.privateUserId) { const savedMessage = await api(`/pods/${encodeURIComponent(state.pod.id)}/direct-messages/${encodeURIComponent(state.privateUserId)}`, { method: 'POST', body: JSON.stringify({ text }) }); if (savedMessage?.id) message.id = savedMessage.id; } } else { state.messages.push(message); if (state.pod?.id) { const savedMessage = await api(`/pods/${encodeURIComponent(state.pod.id)}/messages`, { method: 'POST', body: JSON.stringify({ text }) }); if (savedMessage?.id) message.id = savedMessage.id; } } save(); mountApp('room'); }
 async function action(type) { if (type === 'private-chat') { state.privateWith = 'Riya'; state.privateUserId = state.privateUserId || 'riya'; (state.privateMessages.Riya ||= []); mountApp('room'); toast('Private conversation opened.'); return; } if (type === 'group-chat') { delete state.privateWith; mountApp('room'); return; } if (type === 'emoji') { const picker = document.querySelector('#emoji-picker'); if (picker) { picker.hidden = !picker.hidden; picker.onclick = (event) => { const button = event.target.closest('button'); const emoji = button?.dataset.emoji || event.target.textContent.trim(); const input = document.querySelector('#chat-input'); if (input && emoji) { const start = input.selectionStart ?? input.value.length; const end = input.selectionEnd ?? input.value.length; input.value = `${input.value.slice(0, start)}${emoji}${input.value.slice(end)}`; input.focus(); input.setSelectionRange(start + emoji.length, start + emoji.length); } }; } return; } if (type === 'enter' || type === 'demo') { mountApp('dashboard'); toast('Your workspace is ready.'); return; } if (type === 'logout') { clearInterval(timer); clearInterval(syncTimer); mountLanding(); toast('You left the workspace.'); return; } if (type === 'join-room') { const pod = state.pod?.id ? await syncPodDetails() : null; if (state.pod?.id && !pod) { const matched = await api('/matching', { method: 'POST', body: JSON.stringify({ language: state.user.language, learningPath: state.user.path, mode: state.selectedMode }) }); if (matched) applyPodDetails(matched); } state.room = true; save(); mountApp('room'); toast('You joined muted.'); return; } if (type === 'leave-room') { const podId = state.pod?.id; if (podId && !String(podId).startsWith('local-')) await api(`/pods/${encodeURIComponent(podId)}/leave`, { method: 'POST' }); state.room = false; clearInterval(timer); clearInterval(syncTimer); running = false; save(); mountApp('room'); toast('You left the room.'); return; } if (type === 'match-now') { state.user.language = document.querySelector('#match-language').value; state.user.path = document.querySelector('#match-path').value; state.selectedLanguage = state.user.language; state.matched = true; state.pod ||= { id: `local-${Date.now()}`, invitationCode: Math.random().toString(36).slice(2, 8).toUpperCase(), learningPath: state.user.path, capacity: 128, memberCount: 0 }; save(); api('/profile', { method: 'PUT', body: JSON.stringify({ name: state.user.name, language: state.user.language, learningPath: state.user.path, mode: state.selectedMode }) }); api('/matching', { method: 'POST', body: JSON.stringify({ language: state.user.language, learningPath: state.user.path, mode: state.selectedMode }) }).then((pod) => { if (pod) { state.pod = { ...state.pod, ...pod }; save(); } }); mountApp('match'); toast('Match saved — standard pods have a maximum of 6 participants.'); return; } if (type === 'start-timer') { startTimer(); return; } if (type === 'pause') { running = false; clearInterval(timer); toast('Timer paused.'); mountApp('room'); return; } if (type === 'reset-timer') { running = false; clearInterval(timer); remaining = (timerKind === 'focus' ? 25 : BREAKS[timerKind][1]) * 60; mountApp('room'); return; } if (type === 'add-task') { const title = prompt('What do you want to study?'); if (title?.trim()) { state.tasks.push({ id: Date.now(), title: title.trim(), meta: 'Personal goal · planned', done: false }); save(); mountApp('dashboard'); } } }
-async function saveProfile() { const ageValue = document.querySelector('#profile-age')?.value; const payload = { name: document.querySelector('#profile-name')?.value?.trim(), age: ageValue ? Number(ageValue) : null, gender: document.querySelector('#profile-gender')?.value || 'unspecified', matchingPreference: document.querySelector('#profile-preference')?.value || 'any', avatarId: state.user.avatarId || 'avatar_01', language: state.user.language, learningPath: state.user.path, mode: state.user.mode }; const saved = await api('/profile', { method: 'PUT', body: JSON.stringify(payload) }); if (saved) { state.user.name = payload.name || state.user.name; state.user.avatarId = payload.avatarId; save(); toast('Profile saved privately.'); } else { toast('Profile saved locally; backend sync is unavailable.', 'warning'); save(); } mountApp('dashboard'); }
-document.addEventListener('click', (event) => { if (event.target.closest?.('[data-report-user]')) reportUser(); if (event.target.closest?.('[data-action="profile"]')) mountApp('profile'); if (event.target.closest?.('[data-action="save-profile"]')) saveProfile(); });
+async function saveProfile() { const ageValue = document.querySelector('#profile-age')?.value; const payload = { name: document.querySelector('#profile-name')?.value?.trim(), age: ageValue ? Number(ageValue) : null, gender: document.querySelector('#profile-gender')?.value || 'unspecified', matchingPreference: document.querySelector('#profile-preference')?.value || 'any', avatarId: state.user.avatarId || 'avatar_01', language: state.user.language, learningPath: state.user.path, mode: state.user.mode }; const saved = await api('/profile', { method: 'PUT', body: JSON.stringify(payload) }); state.user.name = payload.name || state.user.name; state.user.initials = state.user.name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase(); state.user.age = payload.age; state.user.gender = payload.gender; state.user.matchingPreference = payload.matchingPreference; state.user.avatarId = payload.avatarId; save(); toast(saved ? 'Profile saved privately.' : 'Profile saved locally; backend sync is unavailable.', saved ? 'success' : 'warning'); mountApp('dashboard'); }
+document.addEventListener('click', (event) => { if (event.target.closest?.('[data-report-user]')) reportUser(); if (event.target.closest?.('[data-action="profile"]')) mountApp('profile'); if (event.target.closest?.('[data-action="save-profile"]')) saveProfile(); if (event.target.closest?.('[data-action="save-timer-settings"]')) { state.timerSettings = { focus: Math.max(1, Number(document.querySelector('#timer-focus')?.value) || 60), pomodoro: Math.max(1, Number(document.querySelector('#timer-pomodoro')?.value) || 25), shortBreak: Math.max(1, Number(document.querySelector('#timer-short')?.value) || 10), longBreak: Math.max(1, Number(document.querySelector('#timer-long')?.value) || 20), pomodoroIntervals: Math.min(12, Math.max(1, Number(document.querySelector('#timer-intervals')?.value) || 4)) }; save(); toast('Timer settings saved.'); mountApp('profile'); } if (event.target.closest?.('[data-action="reset-timer-settings"]')) resetTimerSettings(); });
+document.addEventListener('change', (event) => { if (event.target.id !== 'profile-avatar-upload') return; const file = event.target.files?.[0]; if (!file || !file.type.startsWith('image/')) { toast('Choose an image file.', 'warning'); return; } if (file.size > 2 * 1024 * 1024) { toast('Choose an image under 2 MB.', 'warning'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { state.user.avatarImage = reader.result; save(); toast('Avatar image stored locally.'); }; reader.readAsDataURL(file); });
+document.addEventListener('change', async (event) => { if (event.target.id !== 'profile-avatar-upload') return; event.stopImmediatePropagation(); const file = event.target.files?.[0]; if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) { toast('Choose a PNG, JPEG, or WebP image.', 'warning'); event.target.value = ''; return; } if (file.size > 2 * 1024 * 1024) { toast('Choose an image under 2 MB.', 'warning'); event.target.value = ''; return; } try { const response = await fetch(`${window.PUNKPOD_API_URL || '/api/v1'}/profile/photo`, { method: 'PUT', credentials: 'include', headers: requestHeaders({ 'Content-Type': file.type }), body: file }); if (response.ok) { const photo = await response.json(); state.user.avatarId = photo.id; state.user.avatarPhotoUrl = photo.photoUrl; save(); toast('Profile photo uploaded securely.'); } else { toast('The server rejected that image. The local avatar was kept.', 'warning'); } } catch { toast('Photo upload is unavailable; choose a built-in avatar or try again later.', 'warning'); } }, true);
+document.addEventListener('click', async (event) => { const addTask = event.target.closest?.('[data-action="add-task"]'); if (!addTask) return; event.preventDefault(); event.stopImmediatePropagation(); const title = prompt(`Add a task for ${PERIODS[state.taskPeriod] || 'Today'}:`); if (!title?.trim()) return; const clientEventId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; const localTask = { id: Date.now(), title: title.trim(), meta: 'Personal goal · planned', period: state.taskPeriod, dateBucket: new Date().toISOString().slice(0, 10), done: false, clientEventId }; state.tasks.push(localTask); save(); const remote = await api('/tasks', { method: 'POST', body: JSON.stringify({ title: localTask.title, period: localTask.period, dateBucket: localTask.dateBucket, clientEventId }) }); if (remote?.id) { Object.assign(localTask, { id: remote.id, period: remote.period, dateBucket: remote.dateBucket, completed: remote.completed }); save(); } mountApp('dashboard'); }, true);
+
+function enhanceCatalogue() {
+  const content = document.querySelector('.app-content');
+  if (!content || document.querySelector('[data-learning-catalogue-browser]')) return;
+  const panel = document.createElement('section');
+  panel.className = 'card learning-catalogue-browser';
+  panel.dataset.learningCatalogueBrowser = 'true';
+  panel.innerHTML = '<div class="card-head"><div><h3>Universal learning taxonomy</h3><p>Search by canonical name, alias or abbreviation. Select a category to browse its children.</p></div><button class="btn btn-soft" type="button" data-catalogue-request>Request a missing entry</button></div><input class="input" data-catalogue-search placeholder="Search courses, subjects, papers or skills…" aria-label="Search learning taxonomy"><nav class="learning-breadcrumbs" data-catalogue-breadcrumbs aria-label="Taxonomy breadcrumbs"></nav><div class="learning-catalogue-results" data-catalogue-results></div>';
+  content.prepend(panel);
+  let parentId = '';
+  const search = panel.querySelector('[data-catalogue-search]');
+  const breadcrumbs = panel.querySelector('[data-catalogue-breadcrumbs]');
+  const results = panel.querySelector('[data-catalogue-results]');
+  const render = () => {
+    const query = search.value.trim();
+    const current = learningNode(parentId);
+    const rows = query ? filterLearningNodes(state.taxonomy, query).slice(0, 80) : (current ? childrenOf(state.taxonomy, current.id) : state.taxonomy.filter((node) => !node.parentId));
+    breadcrumbs.innerHTML = current ? `<button type="button" class="breadcrumb" data-catalogue-parent="">All categories</button>${(current.path || []).map((node) => `<button type="button" class="breadcrumb" data-catalogue-parent="${esc(node.id)}">${esc(nodeLabel(node))}</button>`).join('')}` : '<span class="breadcrumb current">All categories</span>';
+    results.innerHTML = rows.length ? rows.map((node) => `<button type="button" class="learning-catalogue-row" data-catalogue-node="${esc(node.id)}"><span><strong>${esc(nodeLabel(node))}</strong><small>${esc(nodePathLabel(node))}</small></span><b aria-hidden="true">›</b></button>`).join('') : '<p class="muted">No matching category. Request it and the catalogue team can review it.</p>';
+  };
+  panel.addEventListener('click', (event) => {
+    const row = event.target.closest?.('[data-catalogue-node]');
+    const crumb = event.target.closest?.('[data-catalogue-parent]');
+    if (crumb) { parentId = crumb.dataset.catalogueParent || ''; search.value = ''; render(); return; }
+    if (row) { const node = learningNode(row.dataset.catalogueNode); const children = childrenOf(state.taxonomy, node?.id); if (children.length) { parentId = node.id; search.value = ''; render(); } else openDialog(nodeLabel(node), `<p class="muted">${esc(nodePathLabel(node))}</p><p class="muted">Type: ${esc(node?.entityType || 'learning entry')} · ${esc(node?.verificationStatus || 'starter catalogue')}</p>`, '<button class="btn btn-ghost" data-dialog-close>Close</button>'); }
+  });
+  search.addEventListener('input', render);
+  panel.querySelector('[data-catalogue-request]')?.addEventListener('click', requestMissingTaxonomy);
+  render();
+}
+
+function enhanceRoomLearningContext() {
+  const hero = document.querySelector('.room-hero');
+  if (!hero) return;
+  const profile = currentLearningProfile();
+  const subject = learningNode(state.sessionLearningContext?.subjectNodeId) || state.pod?.subject || profile?.primarySubject;
+  let panel = document.querySelector('[data-room-learning-context]');
+  if (!panel) {
+    panel = document.createElement('section');
+    panel.className = 'card room-learning-context';
+    panel.dataset.roomLearningContext = 'true';
+    panel.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:16px;padding:13px 16px';
+    hero.after(panel);
+  }
+  panel.innerHTML = `<div><strong>Session context</strong><div class="muted">${esc(profile ? learningProfileSummary(profile) : 'Public study')}</div></div><div><strong>Focus</strong><div class="muted">${esc(nodeLabel(subject) || 'Open subject')}</div></div><div><strong>Language</strong><div class="muted">${esc(state.pod?.language || state.sessionLearningContext?.language || profile?.languagePreferences?.[0] || state.user.language || 'English')}</div></div><div><strong>Goal</strong><div class="muted">${esc(state.pod?.sessionGoal || state.sessionLearningContext?.sessionGoal || profile?.sessionGoal || 'quiet co-study')}</div></div>`;
+}
+
+async function runSmartMatch() {
+  const profile = currentLearningProfile();
+  if (state.authenticated && !profile) {
+    openLearningWizard({ afterSave: 'match' });
+    return;
+  }
+  const subjectOverride = document.querySelector('#match-session-subject')?.value || '';
+  const language = document.querySelector('#match-language')?.value || profile?.languagePreferences?.[0] || state.user.language || 'English';
+  const payload = {
+    profileId: document.querySelector('#match-profile')?.value || profile?.id || null,
+    sessionSubjectId: subjectOverride || profile?.primarySubject?.id || null,
+    language,
+    mode: state.selectedMode,
+    matchingPreference: state.matchingPreference,
+    studyStyle: profile?.studyStyle,
+    sessionGoal: profile?.sessionGoal,
+  };
+  const matched = await api('/matching', { method: 'POST', body: JSON.stringify(payload) });
+  if (!matched?.id) { toast('Matching is unavailable right now. Your saved profile was not changed.', 'warning'); return; }
+  state.selectedLanguage = language;
+  state.sessionLearningContext = { profileId: payload.profileId, subjectNodeId: payload.sessionSubjectId, language, studyStyle: payload.studyStyle, sessionGoal: payload.sessionGoal, temporarySubjectOverride: Boolean(subjectOverride) };
+  state.matched = true;
+  state.room = false;
+  applyPodDetails(matched);
+  save();
+  mountApp('room');
+  toast(subjectOverride ? 'Pod found for this session-only subject.' : 'Pod found from your saved learning profile.');
+}
+
+document.addEventListener('click', (event) => {
+  const button = event.target.closest?.('[data-action="match-now"]');
+  if (!button) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  void runSmartMatch();
+}, true);
+
+document.addEventListener('click', (event) => {
+  const button = event.target.closest?.('[data-action="enter"]');
+  if (!button || button.textContent.trim() !== 'Sign in') return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  authDialog('login');
+}, true);
+
+const legacyMountApp = mountApp;
+function refreshRemoteStatsAfterActivity() {
+  if (!document.querySelector('.stats-grid')) return Promise.resolve(null);
+  return syncRemoteStats().catch(() => null);
+}
+mountApp = function syncedMountApp(view = 'dashboard') { if (view === 'room' && typeof timerEngine !== 'undefined' && timerEngine) syncTimerFields(); const mounted = legacyMountApp(view); if (view === 'stats') void refreshRemoteStatsAfterActivity(); return mounted; };
+const learningMountApp = mountApp;
+mountApp = function learningAwareMountApp(view = 'dashboard') { const mounted = learningMountApp(view); if (view === 'profile') { enhanceLearningProfiles(); updateProfileMediaCopy(); } if (view === 'match') enhanceMatch(); if (view === 'catalog') enhanceCatalogue(); if (view === 'room') enhanceRoomLearningContext(); return mounted; };
+const legacyAction = action;
+action = async function wrappedAction(type) {
+  if (type === 'leave-room') return leaveStudyRoom();
+  if (type === 'logout') {
+    state.room = false;
+    clearInterval(timer);
+    clearInterval(syncTimer);
+    running = false;
+    await destroyStudyMedia();
+    await api('/auth/logout', { method: 'POST' });
+    state.authenticated = false;
+    state.csrfToken = null;
+  }
+  return legacyAction(type);
+};
+
+// The original preview timer is kept as a visual compatibility layer, while
+// this engine is the single source of truth for countdowns and records. It
+// also migrates the old unversioned 25-minute Standard Focus preference.
+let timerEngine = null;
+let timerEventQueue = Promise.resolve();
+let timerMigrationNotice = '';
+
+function timerEnginePreferences() {
+  return { version: 2, settings: state.timerSettings, explicitFocus: state.explicitFocus === true };
+}
+
+function syncTimerFields() {
+  if (!timerEngine) return;
+  const snapshot = timerEngine.snapshot();
+  timerKind = snapshot.mode === 'pomodoro' && snapshot.phase === 'focus' ? 'pomodoro' : snapshot.phase;
+  if (snapshot.mode === 'standard' && snapshot.phase === 'focus') timerKind = 'focus';
+  state.breakMode = snapshot.phase === 'focus' ? state.breakMode : snapshot.phase;
+  remaining = snapshot.remainingSeconds;
+  timerElapsed = snapshot.activeSeconds;
+  running = snapshot.status === 'running';
+  timerStartedAt = snapshot.startedAt;
+  state.pomodoro = snapshot.mode === 'pomodoro'
+    ? { phase: snapshot.phase === 'focus' ? 'focus' : 'break', cycle: snapshot.completedIntervals + 1, completedIntervals: snapshot.completedIntervals, cycleTarget: snapshot.cycleTarget }
+    : state.pomodoro;
+  return snapshot;
+}
+
+function persistTimerEngine() {
+  const snapshot = syncTimerFields();
+  if (!snapshot) return;
+  localStorage.setItem(timerKey, JSON.stringify({ ...snapshot, savedAt: Date.now() }));
+  save();
+}
+
+function clearPersistedTimer() {
+  localStorage.removeItem(timerKey);
+  timerStartedAt = null;
+  timerElapsed = 0;
+}
+
+function currentTimerConfiguration() {
+  const snapshot = timerEngine?.snapshot() || {};
+  const mode = snapshot.mode || (timerKind === 'pomodoro' ? 'pomodoro' : 'standard');
+  const phase = snapshot.phase || (timerKind === 'focus' || timerKind === 'pomodoro' ? 'focus' : timerKind);
+  const taskId = document.querySelector('#session-task')?.value || state.currentTaskId || null;
+  const durationInput = document.querySelector('#session-duration')?.value;
+  const durationMinutes = !state.sessionDurationExplicit || durationInput === undefined || durationInput === '' ? undefined : Number(durationInput);
+  return { mode, phase, taskId: taskId || null, durationMinutes };
+}
+
+function configureTimerFromControls({ mode, phase, force = false } = {}) {
+  if (!timerEngine) return;
+  const current = timerEngine.snapshot();
+  if (!force && (current.status === 'running' || current.status === 'paused')) return current;
+  const configuration = currentTimerConfiguration();
+  const nextMode = mode || configuration.mode;
+  const nextPhase = phase || (nextMode === 'pomodoro' ? 'focus' : configuration.phase);
+  const durationMinutes = configuration.durationMinutes;
+  if (durationMinutes !== undefined && (!Number.isFinite(durationMinutes) || durationMinutes <= 0)) {
+    toast('Duration must be a positive number of minutes.', 'warning');
+    return null;
+  }
+  timerEngine.configure({ mode: nextMode, phase: nextPhase, taskId: configuration.taskId, durationMinutes, resetActive: true });
+  syncTimerFields();
+  return timerEngine.snapshot();
+}
+
+function timerEventPayload(event) {
+  return {
+    startedAt: event.startedAt,
+    endedAt: event.endedAt,
+    kind: event.kind,
+    breakCategory: event.breakCategory,
+    activeSeconds: event.activeSeconds,
+    plannedSeconds: event.plannedSeconds,
+    status: event.status,
+    mode: event.mode,
+    taskId: event.taskId,
+    clientEventId: event.clientEventId,
+  };
+}
+
+function recordTimerEvent(event) {
+  if (!event || Number(event.activeSeconds) <= 0) return Promise.resolve(null);
+  timerEventQueue = timerEventQueue.then(async () => {
+    const local = {
+      id: event.clientEventId,
+      clientEventId: event.clientEventId,
+      kind: event.kind,
+      mode: event.mode,
+      taskId: event.taskId,
+      status: event.status,
+      activeSeconds: Number(event.activeSeconds),
+      plannedSeconds: Number(event.plannedSeconds),
+      minutes: Math.floor(Number(event.activeSeconds) / 60),
+      startedAt: event.startedAt,
+      endedAt: event.endedAt,
+      breakCategory: event.breakCategory,
+      recordedAt: event.endedAt,
+    };
+    const existing = state.sessions.find((session) => session.clientEventId === event.clientEventId);
+    if (!existing) state.sessions.push(local);
+    save();
+    const saved = await api('/focus-sessions', { method: 'POST', body: JSON.stringify(timerEventPayload(event)) });
+    toast(saved ? `${event.kind === 'focus' ? 'Focus' : 'Break'} ${event.status === 'completed' ? 'complete' : 'ended early'}. Synced.` : `${event.kind === 'focus' ? 'Focus' : 'Break'} ${event.status === 'completed' ? 'complete' : 'ended early'}. Recorded locally.`, saved ? 'success' : 'warning');
+    return saved || local;
+  }).catch(() => null);
+  return timerEventQueue;
+}
+
+function handleTimerEvent(event) {
+  const isPomodoro = event?.mode === 'pomodoro';
+  const outcome = recordTimerEvent(event);
+  if (isPomodoro && event?.status === 'completed') {
+    timerEngine.next();
+    persistTimerEngine();
+    renderPomodoroOverlay();
+  } else {
+    clearPersistedTimer();
+    syncTimerFields();
+    if (isPomodoro) renderPomodoroOverlay();
+    else if (!document.querySelector('.stats-grid')) mountApp('room');
+  }
+  return outcome;
+}
+
+function initialiseTimerEngine() {
+  clearInterval(timer);
+  const savedPreferences = { version: state.timerSettingsVersion, timerSettings: state.timerSettings, explicitFocus: state.explicitFocus };
+  const migrated = migrateTimerPreferences(savedPreferences);
+  state.timerSettings = migrated.settings;
+  state.timerSettingsVersion = migrated.version;
+  state.explicitFocus = migrated.explicitFocus;
+  timerMigrationNotice = migrated.migrationNotice || '';
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(timerKey) || 'null'); } catch { saved = null; }
+  timerEngine = new TimerEngine({ preferences: migrated, saved, idFactory: () => `session-${Date.now()}-${Math.random().toString(36).slice(2, 9)}` });
+  syncTimerFields();
+  if (timerMigrationNotice) setTimeout(() => toast(timerMigrationNotice, 'warning'), 0);
+  persistTimerEngine();
+}
+
+function startTimer() {
+  if (!timerEngine) initialiseTimerEngine();
+  const snapshot = timerEngine.snapshot();
+  if (snapshot.status === 'ready' || snapshot.status === 'completed' || snapshot.status === 'cancelled') {
+    const configured = configureTimerFromControls({ mode: snapshot.mode, phase: snapshot.phase });
+    if (!configured) return;
+  }
+  timerEngine.start(Date.now());
+  syncTimerFields();
+  persistTimerEngine();
+  clearInterval(timer);
+  timer = setInterval(() => {
+    const event = timerEngine.tick(Date.now());
+    syncTimerFields();
+    if (event) handleTimerEvent(event);
+    else persistTimerEngine();
+    if (document.querySelector('[data-pomodoro-overlay]')) renderPomodoroOverlay();
+    else if (document.querySelector('.timer')) document.querySelector('.timer').textContent = timerLabel();
+  }, 250);
+  if (timerEngine.snapshot().mode === 'pomodoro') renderPomodoroOverlay();
+  else mountApp('room');
+}
+
+function pauseTimer() {
+  if (!timerEngine) return;
+  timerEngine.pause(Date.now());
+  clearInterval(timer);
+  syncTimerFields();
+  persistTimerEngine();
+  if (document.querySelector('[data-pomodoro-overlay]')) renderPomodoroOverlay();
+  else mountApp('room');
+}
+
+function resetTimer() {
+  if (!timerEngine) return;
+  clearInterval(timer);
+  timerEngine.reset();
+  clearPersistedTimer();
+  syncTimerFields();
+  persistTimerEngine();
+  if (document.querySelector('[data-pomodoro-overlay]')) { document.querySelector('[data-pomodoro-overlay]')?.remove(); }
+  mountApp('room');
+}
+
+function finishTimer() {
+  if (!timerEngine) return;
+  clearInterval(timer);
+  const event = timerEngine.cancel(Date.now());
+  if (event) handleTimerEvent(event);
+  else { clearPersistedTimer(); syncTimerFields(); mountApp('room'); }
+}
+
+function skipTimer() {
+  if (!timerEngine) return;
+  clearInterval(timer);
+  const snapshot = timerEngine.snapshot();
+  if (snapshot.mode === 'pomodoro' && snapshot.phase !== 'focus') {
+    timerEngine.next();
+    persistTimerEngine();
+    renderPomodoroOverlay();
+    return;
+  }
+  const event = timerEngine.cancel(Date.now());
+  if (event) handleTimerEvent(event);
+  else { clearPersistedTimer(); syncTimerFields(); mountApp('room'); }
+}
+
+function completeTimer() {
+  if (!timerEngine) return;
+  const event = timerEngine.tick(Date.now());
+  if (event) handleTimerEvent(event);
+}
+
+function setTimerMode(mode) {
+  if (!timerEngine) initialiseTimerEngine();
+  const current = timerEngine.snapshot();
+  if (current.status === 'running' || current.status === 'paused') {
+    toast('Pause or end the current timer before changing mode.', 'warning');
+    mountApp('room');
+    return;
+  }
+  const phase = mode === 'focus' ? 'focus' : (mode === 'pomodoro' ? 'focus' : mode);
+  const nextMode = mode === 'pomodoro' ? 'pomodoro' : 'standard';
+  state.sessionDurationExplicit = false;
+  timerEngine.configure({ mode: nextMode, phase, taskId: state.currentTaskId || null, resetActive: true });
+  persistTimerEngine();
+  if (nextMode === 'pomodoro') renderPomodoroOverlay();
+  else mountApp('room');
+}
+
+function startPomodoro() {
+  if (!timerEngine) initialiseTimerEngine();
+  const current = timerEngine.snapshot();
+  if (current.mode === 'standard' && (current.status === 'running' || current.status === 'paused')) {
+    toast('End the Standard Focus interval before entering Pomodoro.', 'warning');
+    return;
+  }
+  if (current.mode !== 'pomodoro' || current.status === 'completed' || current.status === 'cancelled') {
+    state.sessionDurationExplicit = false;
+    const configured = configureTimerFromControls({ mode: 'pomodoro', phase: 'focus', force: true });
+    if (!configured) return;
+  }
+  renderPomodoroOverlay();
+  startTimer();
+}
+
+function renderPomodoroOverlay() {
+  let overlay = document.querySelector('[data-pomodoro-overlay]');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.className = 'pomodoro-overlay';
+    overlay.dataset.pomodoroOverlay = 'true';
+    overlay.innerHTML = `<div class="pomodoro-chamber"><div class="eyebrow"><i></i> Pomodoro chamber</div><h2 data-pomodoro-title>Focus interval</h2><div class="pomodoro-ring"><div class="pomodoro-countdown" data-pomodoro-countdown></div></div><p class="muted" data-pomodoro-task></p><p class="muted" data-pomodoro-cycle></p><div class="timer-controls"><button class="btn btn-blue" data-pomodoro-pause>Pause</button><button class="btn btn-soft" data-pomodoro-skip>Skip break</button><button class="btn btn-danger" data-pomodoro-end>End session</button><button class="btn btn-ghost" data-pomodoro-exit>Exit overlay</button></div></div>`;
+    document.body.append(overlay);
+    overlay.addEventListener('click', (event) => {
+      if (event.target.closest('[data-pomodoro-pause]')) { if (timerEngine?.snapshot().status === 'running') pauseTimer(); else startTimer(); }
+      if (event.target.closest('[data-pomodoro-skip]')) skipTimer();
+      if (event.target.closest('[data-pomodoro-end]')) { finishTimer(); overlay.remove(); }
+      if (event.target.closest('[data-pomodoro-exit]')) overlay.remove();
+    });
+  }
+  const snapshot = syncTimerFields() || {};
+  const pomodoro = snapshot.mode === 'pomodoro';
+  if (!pomodoro) { overlay.remove(); return; }
+  const isBreak = snapshot.phase !== 'focus';
+  overlay.querySelector('[data-pomodoro-title]').textContent = isBreak ? `${snapshot.phase === 'long' ? 'Long' : 'Short'} recovery break` : 'Focus interval';
+  overlay.querySelector('[data-pomodoro-countdown]').textContent = timerDisplay(snapshot);
+  const task = snapshot.taskId ? state.tasks.find((item) => String(item.id) === String(snapshot.taskId)) : null;
+  overlay.querySelector('[data-pomodoro-task]').textContent = task ? `Task: ${task.title}` : 'No task selected';
+  overlay.querySelector('[data-pomodoro-cycle]').textContent = `Completed ${snapshot.completedIntervals} of ${snapshot.cycleTarget} focus intervals`;
+  overlay.querySelector('[data-pomodoro-pause]').textContent = snapshot.status === 'running' ? 'Pause' : 'Resume';
+  overlay.querySelector('[data-pomodoro-skip]').hidden = !isBreak;
+  const ring = overlay.querySelector('.pomodoro-ring');
+  const progress = timerProgress(snapshot);
+  ring.style.background = `conic-gradient(#68a0ff ${progress * 360}deg, #182332 ${progress * 360}deg)`;
+}
+
+let studyMediaClient = null;
+let studyMediaPodId = '';
+const studyMediaUi = { presence: 'offline', media: 'offline', participants: 0, microphone: false, camera: false, error: '', lastError: '', lastErrorAt: 0 };
+
+function isRealPodRoom() {
+  const podId = state.pod?.id;
+  return Boolean(state.room && podId && !String(podId).startsWith('local-'));
+}
+
+function studyMediaStatusLabel() {
+  if (studyMediaUi.error) return `Media unavailable: ${studyMediaUi.error}`;
+  if (!studyMediaClient) return 'Not joined · microphone and camera off';
+  if (studyMediaUi.presence === 'joining') return 'Joining live media…';
+  if (studyMediaUi.presence === 'reconnecting') return 'Reconnecting to live media…';
+  if (studyMediaUi.presence === 'degraded') return 'Live media connection is degraded';
+  if (studyMediaUi.media === 'requesting') return 'Requesting device permission…';
+  if (studyMediaUi.media === 'unavailable') return 'Live media is unavailable in this browser';
+  if (studyMediaUi.media === 'connected') return 'Live media connected';
+  if (studyMediaUi.media === 'enabled') return 'Connected · media enabled';
+  if (studyMediaUi.presence === 'online') return 'Connected · microphone and camera off';
+  return 'Not joined · microphone and camera off';
+}
+
+function updateStudyMediaUi() {
+  const panel = document.querySelector('[data-study-media]');
+  if (!panel) return;
+  const client = studyMediaClient;
+  const joined = Boolean(client?.joined);
+  const joining = Boolean(client && ['joining', 'reconnecting'].includes(studyMediaUi.presence));
+  const status = panel.querySelector('[data-rtc-status]');
+  const participants = panel.querySelector('[data-rtc-participants]');
+  const joinButton = panel.querySelector('[data-rtc-join]');
+  const microphoneButton = panel.querySelector('[data-rtc-microphone]');
+  const cameraButton = panel.querySelector('[data-rtc-camera]');
+  if (status) status.textContent = studyMediaStatusLabel();
+  if (participants) {
+    const count = Math.max(0, Number(studyMediaUi.participants) || 0);
+    participants.textContent = `${count} ${count === 1 ? 'participant' : 'participants'}`;
+  }
+  if (joinButton) {
+    joinButton.hidden = joined;
+    joinButton.disabled = joining;
+    joinButton.textContent = joining ? 'Joining…' : 'Join live media';
+  }
+  for (const [button, enabled, label] of [[microphoneButton, studyMediaUi.microphone, 'microphone'], [cameraButton, studyMediaUi.camera, 'camera']]) {
+    if (!button) continue;
+    button.disabled = !joined || joining || button.dataset.pending === 'true';
+    button.textContent = enabled ? `Disable ${label}` : `Enable ${label}`;
+    button.setAttribute('aria-pressed', String(enabled));
+  }
+  renderStudyMediaLocalStream(client);
+}
+
+function updateStudyMediaStatus(status, source) {
+  if (source && studyMediaClient && source !== studyMediaClient) return;
+  studyMediaUi.presence = status?.presenceStatus || status?.presence || studyMediaUi.presence;
+  studyMediaUi.media = status?.mediaStatus || status?.media || studyMediaUi.media;
+  if (['joined', 'heartbeat', 'audio-enabled', 'video-enabled', 'audio-disabled', 'video-disabled'].includes(status?.reason)) studyMediaUi.error = '';
+  if (status?.reason === 'media-device-unavailable') studyMediaUi.error = 'device access is unavailable';
+  if (status?.reason === 'request-camera-denied' || status?.reason === 'request-audio-denied') studyMediaUi.error = 'permission was denied';
+  if (source) {
+    studyMediaUi.microphone = Boolean(source.microphoneEnabled);
+    studyMediaUi.camera = Boolean(source.cameraEnabled);
+  }
+  updateStudyMediaUi();
+}
+
+function renderStudyMediaStream(stream, participant, local = false) {
+  const stage = document.querySelector('[data-rtc-stage]');
+  if (!stage) return;
+  const key = local ? 'local' : String(participant?.sessionId || '');
+  if (!key) return;
+  const tile = [...stage.children].find((item) => item.dataset.rtcStream === key);
+  if (!stream) { tile?.remove(); return; }
+  const nextTile = tile || document.createElement('div');
+  nextTile.dataset.rtcStream = key;
+  nextTile.className = 'rtc-tile';
+  nextTile.style.cssText = 'position:relative;min-width:120px;min-height:78px;border-radius:11px;overflow:hidden;background:#182332;display:grid;place-items:center';
+  let video = nextTile.querySelector('video');
+  if (!video) { video = document.createElement('video'); video.autoplay = true; video.playsInline = true; nextTile.append(video); }
+  video.muted = local;
+  video.srcObject = stream;
+  video.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block';
+  let label = nextTile.querySelector('[data-rtc-label]');
+  if (!label) { label = document.createElement('span'); label.dataset.rtcLabel = 'true'; label.style.cssText = 'position:absolute;left:7px;bottom:6px;color:#fff;background:rgba(0,0,0,.55);border-radius:6px;padding:3px 6px;font-size:10px'; nextTile.append(label); }
+  label.textContent = local ? 'You' : (participant?.displayName || 'Participant');
+  if (!tile) stage.append(nextTile);
+}
+
+function renderStudyMediaLocalStream(client = studyMediaClient) { renderStudyMediaStream(client?.cameraEnabled ? client.getLocalStream?.() : null, { displayName: state.user.name }, true); }
+
+function reportStudyMediaError(error, source) {
+  if (source && studyMediaClient && source !== studyMediaClient) return;
+  const message = String(error?.message || error || 'The live media connection could not start').trim().slice(0, 140);
+  studyMediaUi.error = message;
+  studyMediaUi.media = studyMediaUi.media === 'offline' ? 'error' : studyMediaUi.media;
+  updateStudyMediaUi();
+  const now = Date.now();
+  if (studyMediaUi.lastError !== message || now - studyMediaUi.lastErrorAt > 5000) {
+    studyMediaUi.lastError = message;
+    studyMediaUi.lastErrorAt = now;
+    toast(`Live media unavailable: ${message}`, 'warning');
+  }
+}
+
+async function destroyStudyMedia() {
+  const client = studyMediaClient;
+  studyMediaClient = null;
+  studyMediaPodId = '';
+  studyMediaUi.presence = 'offline';
+  studyMediaUi.media = 'offline';
+  studyMediaUi.participants = 0;
+  studyMediaUi.microphone = false;
+  studyMediaUi.camera = false;
+  studyMediaUi.error = '';
+  document.querySelector('[data-rtc-stage]')?.replaceChildren();
+  updateStudyMediaUi();
+  if (!client) return;
+  try {
+    await client.destroy();
+  } catch (error) {
+    reportStudyMediaError(error);
+  }
+}
+
+async function joinStudyMedia() {
+  if (!isRealPodRoom()) {
+    toast('Live media is available in a connected pod only.', 'warning');
+    return;
+  }
+  const podId = String(state.pod.id);
+  if (studyMediaClient && studyMediaPodId !== podId) await destroyStudyMedia();
+  if (studyMediaClient?.joined || studyMediaUi.presence === 'joining') return;
+  studyMediaUi.error = '';
+  studyMediaUi.presence = 'joining';
+  studyMediaUi.media = 'offline';
+  updateStudyMediaUi();
+  if (typeof globalThis.RTCPeerConnection !== 'function') {
+    studyMediaUi.presence = 'offline';
+    studyMediaUi.media = 'unavailable';
+    reportStudyMediaError(new Error('WebRTC is unavailable in this browser'));
+    updateStudyMediaUi();
+    return;
+  }
+  let client;
+  client = new StudyMedia({
+    podId,
+    api,
+    onStatus: (status) => updateStudyMediaStatus(status, client),
+    onParticipants: (participants) => {
+      if (studyMediaClient !== client) return;
+      studyMediaUi.participants = Array.isArray(participants) ? participants.length : 0;
+      updateStudyMediaUi();
+    },
+    onStream: (stream, participant) => {
+      if (studyMediaClient !== client) return;
+      renderStudyMediaStream(stream, participant);
+    },
+    onError: (error) => reportStudyMediaError(error, client),
+  });
+  studyMediaClient = client;
+  studyMediaPodId = podId;
+  try {
+    await client.join();
+    if (studyMediaClient !== client || !state.room || !isRealPodRoom()) {
+      await client.destroy();
+      return;
+    }
+    updateStudyMediaStatus(client.lastStatus || { presenceStatus: 'online', mediaStatus: 'offline' }, client);
+    updateStudyMediaUi();
+    toast('Live media joined. Microphone and camera stay off until you enable them.');
+  } catch (error) {
+    reportStudyMediaError(error, client);
+    if (studyMediaClient === client) {
+      studyMediaClient = null;
+      studyMediaPodId = '';
+      try { await client.destroy(); } catch (cleanupError) { reportStudyMediaError(cleanupError); }
+      studyMediaUi.presence = 'offline';
+      studyMediaUi.media = 'error';
+      updateStudyMediaUi();
+    } else {
+      try { await client.destroy(); } catch { /* cleanup is best effort */ }
+    }
+  }
+}
+
+async function setStudyMediaDevice(kind) {
+  const client = studyMediaClient;
+  if (!client?.joined) {
+    toast('Join live media before enabling a device.', 'warning');
+    return;
+  }
+  const isMicrophone = kind === 'microphone';
+  const button = document.querySelector(isMicrophone ? '[data-rtc-microphone]' : '[data-rtc-camera]');
+  const enabled = isMicrophone ? !Boolean(client.microphoneEnabled) : !Boolean(client.cameraEnabled);
+  if (button) button.dataset.pending = 'true';
+  try {
+    if (isMicrophone) await client.enableMicrophone(enabled);
+    else await client.enableCamera(enabled);
+    studyMediaUi.error = '';
+    studyMediaUi.microphone = Boolean(client.microphoneEnabled);
+    studyMediaUi.camera = Boolean(client.cameraEnabled);
+    updateStudyMediaUi();
+  } catch (error) {
+    reportStudyMediaError(error, client);
+  } finally {
+    if (button) delete button.dataset.pending;
+    updateStudyMediaUi();
+  }
+}
+
+function enhanceStudyMediaControl() {
+  const current = document.querySelector('[data-study-media]');
+  if (!isRealPodRoom()) {
+    current?.remove();
+    if (studyMediaClient) void destroyStudyMedia();
+    return;
+  }
+  const podId = String(state.pod.id);
+  if (studyMediaClient && studyMediaPodId !== podId) void destroyStudyMedia();
+  if (current) {
+    updateStudyMediaUi();
+    return;
+  }
+  const roomHero = document.querySelector('.room-hero');
+  if (!roomHero) return;
+  const panel = document.createElement('section');
+  panel.className = 'card';
+  panel.dataset.studyMedia = 'true';
+  panel.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;padding:13px 16px';
+  panel.innerHTML = '<div style="min-width:180px"><strong style="font-size:12px">Live media</strong><div class="muted" data-rtc-status aria-live="polite">Not joined · microphone and camera off</div><div class="muted" data-rtc-participants>0 participants</div></div><div style="display:flex;align-items:center;justify-content:flex-end;gap:7px;flex-wrap:wrap"><button type="button" class="btn btn-soft" data-rtc-join>Join live media</button><button type="button" class="btn btn-soft" data-rtc-microphone disabled>Enable microphone</button><button type="button" class="btn btn-soft" data-rtc-camera disabled>Enable camera</button></div>';
+  const stage = document.createElement('div');
+  stage.dataset.rtcStage = 'true';
+  stage.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;width:100%';
+  panel.prepend(stage);
+  roomHero.after(panel);
+  panel.querySelector('[data-rtc-join]')?.addEventListener('click', joinStudyMedia);
+  panel.querySelector('[data-rtc-microphone]')?.addEventListener('click', () => setStudyMediaDevice('microphone'));
+  panel.querySelector('[data-rtc-camera]')?.addEventListener('click', () => setStudyMediaDevice('camera'));
+  updateStudyMediaUi();
+}
+
+function leaveStudyRoom() {
+  const podId = state.pod?.id;
+  return destroyStudyMedia().then(async () => {
+    if (podId && !String(podId).startsWith('local-')) await api(`/pods/${encodeURIComponent(podId)}/leave`, { method: 'POST' });
+    state.room = false;
+    clearInterval(timer);
+    clearInterval(syncTimer);
+    running = false;
+    save();
+    mountApp('room');
+    toast('You left the room.');
+  });
+}
+
+function applySessionDuration() {
+  if (!timerEngine) initialiseTimerEngine();
+  const input = document.querySelector('#session-duration');
+  const minutes = Math.round(Number(input?.value));
+  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 1440) {
+    toast('Enter a timer duration from 1 to 1440 minutes.', 'warning');
+    input?.focus();
+    return;
+  }
+  const current = timerEngine.snapshot();
+  if (current.status === 'running' || current.status === 'paused') {
+    toast('Pause or finish the current timer before changing its duration.', 'warning');
+    return;
+  }
+  state.sessionDurationExplicit = true;
+  const configured = configureTimerFromControls({ mode: current.mode, phase: current.phase, force: true });
+  if (!configured) return;
+  input.value = String(Math.round(configured.durationSeconds / 60));
+  persistTimerEngine();
+  const display = document.querySelector('.timer');
+  if (display) display.textContent = timerDisplay(configured);
+  toast(`Timer set to ${input.value} minutes for this interval.`);
+}
+
+function ensureSessionDurationControl() {
+  const input = document.querySelector('#session-duration');
+  const field = input?.closest('.form-field');
+  if (!input || !field || field.querySelector('[data-session-duration-apply]')) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-soft';
+  button.dataset.sessionDurationApply = 'true';
+  button.textContent = 'Set timer duration';
+  button.addEventListener('click', applySessionDuration);
+  field.append(button);
+}
+
+function enhanceRoom() {
+  const roomCard = document.querySelector('.timer-card');
+  if (!roomCard) return;
+  const focusOption = roomCard.querySelector('#timer-mode option[value="focus"]');
+  if (focusOption) focusOption.textContent = `Focus · ${state.timerSettings.focus} min`;
+  const controls = roomCard.querySelector('.timer-controls');
+  if (controls && !controls.querySelector('[data-pomodoro-start]')) {
+    const button = document.createElement('button'); button.className = 'btn btn-soft'; button.dataset.pomodoroStart = 'true'; button.textContent = 'Start Pomodoro'; button.addEventListener('click', startPomodoro); controls.append(button);
+  }
+  if (!roomCard.querySelector('#session-task')) {
+    const setup = document.createElement('div'); setup.className = 'session-setup'; setup.innerHTML = `<div class="form-field"><label for="session-task">Task for this session <span class="muted">(optional)</span></label><select id="session-task" class="select"><option value="">No task selected</option>${state.tasks.map((task) => `<option value="${esc(task.id)}">${esc(task.title)}</option>`).join('')}</select></div><div class="form-field"><label for="session-duration">Duration for this interval (minutes)</label><input id="session-duration" class="input" type="number" min="1" max="1440" value="${timerEngine?.snapshot().mode === 'pomodoro' ? state.timerSettings.pomodoro : state.timerSettings.focus}"></div>`; roomCard.append(setup); setup.querySelector('#session-duration').addEventListener('input', () => { state.sessionDurationExplicit = true; });
+    const snapshot = timerEngine?.snapshot(); if (snapshot?.taskId) setup.querySelector('#session-task').value = snapshot.taskId; if (snapshot?.durationSeconds) setup.querySelector('#session-duration').value = Math.max(1, Math.round(snapshot.durationSeconds / 60));
+  }
+  addTimerControls();
+  ensureSessionDurationControl();
+  enhanceStudyMediaControl();
+}
+
+function saveTimerSettings() {
+  const read = (id, fallback) => Math.max(1, Math.min(1440, Math.round(Number(document.querySelector(id)?.value) || fallback)));
+  state.timerSettings = { ...state.timerSettings, focus: read('#timer-focus', 60), pomodoro: read('#timer-pomodoro', 25), shortBreak: read('#timer-short', 10), longBreak: read('#timer-long', 20), pomodoroIntervals: Math.min(12, Math.max(1, Math.round(Number(document.querySelector('#timer-intervals')?.value) || 4))) };
+  state.timerSettingsVersion = 2;
+  state.explicitFocus = true;
+  timerEngine?.setPreferences(timerEnginePreferences());
+  persistTimerEngine();
+  void api('/preferences', { method: 'PUT', body: JSON.stringify({ version: 2, settings: state.timerSettings, explicitFocus: state.explicitFocus }) });
+  toast('Timer defaults saved.');
+}
+
+function resetTimerSettings() {
+  state.timerSettings = { focus: 60, pomodoro: 25, shortBreak: 10, longBreak: 20, breakfast: 30, lunch: 45, dinner: 45, snack: 15, rest: 10, custom: 20, pomodoroIntervals: 4 };
+  state.timerSettingsVersion = 2; state.explicitFocus = false;
+  timerEngine?.setPreferences(timerEnginePreferences());
+  if (timerEngine && !['running', 'paused'].includes(timerEngine.snapshot().status)) timerEngine.reset();
+  save(); persistTimerEngine(); toast('Timer defaults restored.'); mountApp('profile');
+}
+
+function authDialog(mode = 'login') {
+  const register = mode === 'register';
+  const body = `<p class="muted">${register ? 'Create an account to sync tasks, focus history and your private profile across supported devices.' : 'Use your PunkPod account for server-backed tasks, sessions and profile data.'}</p><div class="form-field"><label for="auth-name">Name</label><input id="auth-name" class="input" maxlength="120" ${register ? '' : 'hidden'}></div><div class="form-field"><label for="auth-email">Email</label><input id="auth-email" class="input" type="email" autocomplete="email" required></div><div class="form-field"><label for="auth-password">Password</label><input id="auth-password" class="input" type="password" minlength="8" autocomplete="${register ? 'new-password' : 'current-password'}" required></div><p class="muted" data-auth-error></p>`;
+  const modal = openDialog(register ? 'Create your PunkPod account' : 'Sign in to PunkPod', body, `<button class="btn btn-ghost" data-auth-toggle>${register ? 'Already have an account?' : 'Create an account'}</button><button class="btn btn-blue" data-auth-submit>${register ? 'Create account' : 'Sign in'}</button>`);
+  modal.querySelector('[data-auth-toggle]').addEventListener('click', () => { modal.remove(); authDialog(register ? 'login' : 'register'); });
+  modal.querySelector('[data-auth-submit]').addEventListener('click', async () => { const submit = modal.querySelector('[data-auth-submit]'); const error = modal.querySelector('[data-auth-error]'); const email = modal.querySelector('#auth-email').value.trim(); const password = modal.querySelector('#auth-password').value; const name = modal.querySelector('#auth-name')?.value.trim(); if (!email || password.length < 8 || (register && !name)) { error.textContent = register ? 'Enter a name, valid email and password of at least 8 characters.' : 'Enter a valid email and password of at least 8 characters.'; return; } submit.disabled = true; submit.textContent = register ? 'Creating…' : 'Signing in…'; const result = await api(register ? '/auth/register' : '/auth/login', { method: 'POST', body: JSON.stringify(register ? { name, email, password } : { email, password }) }); if (!result?.user) { submit.disabled = false; submit.textContent = register ? 'Create account' : 'Sign in'; error.textContent = 'We could not complete that request. Check the details and try again.'; return; } state.user.id = result.user.id; state.user.name = result.user.name || state.user.name; state.user.initials = state.user.name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase(); state.authenticated = true; save(); modal.remove(); toast(register ? 'Account created. Your session is active.' : 'Signed in.'); await syncRemotePreferences(); await syncRemoteTasks(); await syncTaxonomy(); await syncLearningProfiles(); mountApp('dashboard'); if (learningProfileNeedsOnboarding()) setTimeout(() => openLearningWizard({ afterSave: 'dashboard' }), 80); });
+}
+
+document.addEventListener('click', (event) => { const account = event.target.closest?.('[data-action="auth"]'); if (account) { event.preventDefault(); event.stopImmediatePropagation(); authDialog('login'); return; } if (event.target.closest?.('[data-action="profile"]')) queueMicrotask(updateProfileMediaCopy); }, true);
+document.addEventListener('click', (event) => { if (!event.target.closest?.('[data-action="save-timer-settings"]')) return; const read = (id, fallback) => Math.max(1, Math.min(1440, Math.round(Number(document.querySelector(id)?.value) || fallback))); state.timerSettings = { ...state.timerSettings, focus: read('#timer-focus', 60), pomodoro: read('#timer-pomodoro', 25), shortBreak: read('#timer-short', 10), longBreak: read('#timer-long', 20), pomodoroIntervals: Math.min(12, Math.max(1, Math.round(Number(document.querySelector('#timer-intervals')?.value) || 4))) }; state.timerSettingsVersion = 2; state.explicitFocus = true; timerEngine?.setPreferences(timerEnginePreferences()); persistTimerEngine(); api('/preferences', { method: 'PUT', body: JSON.stringify({ version: 2, settings: state.timerSettings, explicitFocus: state.explicitFocus }) }); }, true);
+
+initialiseTimerEngine();
+function syncPomodoroVisual() { if (document.querySelector('[data-pomodoro-overlay]')) renderPomodoroOverlay(); const focusOption = document.querySelector('#timer-mode option[value="focus"]'); if (focusOption) focusOption.textContent = `Focus · ${state.timerSettings.focus} min`; document.querySelectorAll('[data-view="room"]').forEach((button) => { if (button.textContent.includes('25 min block')) button.textContent = 'Start a 60 min focus block →'; }); document.querySelector('[data-action="save-timer-settings"]')?.replaceChildren(document.createTextNode('Save as default')); ensureSessionDurationControl(); normalizeStatsFallback(); updateProfileMediaCopy(); }
+let remoteTasksLoaded = false;
+async function syncRemoteTasks() { const rows = await api('/tasks'); if (!Array.isArray(rows)) return; if (!rows.length && state.tasks.length && !remoteTasksLoaded) return; remoteTasksLoaded = true; state.tasks = rows.map((row) => ({ ...row, id: row.id, title: row.title, meta: row.metadata || row.meta || '', period: row.period || 'today', done: Number(row.completed) === 1, completed: Number(row.completed) === 1 ? 1 : 0 })); save(); if (document.querySelector('.dash-grid')) enhanceDashboard(); }
+async function syncRemotePreferences() { const preferences = await api('/preferences'); if (!preferences?.timerSettings) return; state.timerSettings = { ...state.timerSettings, ...preferences.timerSettings }; state.timerSettingsVersion = preferences.version || 2; timerEngine?.setPreferences(timerEnginePreferences()); save(); }
+async function restoreAuthenticatedSession() { const result = await api('/auth/me'); if (!result?.user) return false; state.user.id = result.user.id; state.user.name = result.user.name || state.user.name; state.user.initials = state.user.name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase(); state.authenticated = true; await syncTaxonomy(); await syncLearningProfiles(); save(); return true; }
+let statsPeriod = 'today';
+async function syncRemoteStats() { const grid = document.querySelector('.stats-grid'); if (!grid) return; const content = document.querySelector('.app-content'); if (!content) return; let selector = document.querySelector('#stats-period'); if (!selector) { const row = content.querySelector('.welcome-row'); selector = document.createElement('select'); selector.id = 'stats-period'; selector.className = 'select task-period'; selector.setAttribute('aria-label', 'Statistics period'); selector.innerHTML = '<option value="today">Today</option><option value="week">This week</option><option value="month">This month</option>'; selector.value = statsPeriod; row?.append(selector); selector.addEventListener('change', () => { statsPeriod = selector.value; syncRemoteStats(); }); } const data = await api(`/focus-stats?period=${encodeURIComponent(statsPeriod)}`); if (!data) return; const bars = Array.isArray(data.perDay) ? data.perDay : []; const max = Math.max(1, ...bars.map((bar) => Number(bar.focusSeconds || 0))); const taskRows = Array.isArray(data.taskDistribution) ? data.taskDistribution : []; grid.innerHTML = `<section class="card"><div class="card-head"><div><h3>${statsPeriod === 'today' ? 'Today' : statsPeriod === 'week' ? 'This week' : 'This month'} · actual activity</h3><p>${esc(data.timeZone || 'Asia/Kolkata')} · ${esc(data.startDate || '')} to ${esc(data.endDate || '')}</p></div><b style="color:var(--blue)">${Math.floor(Number(data.focusSeconds || 0) / 60)} min</b></div><div class="stats-summary"><div class="metric-card"><span class="muted">Active focus</span><strong>${Math.floor(Number(data.focusSeconds || 0) / 60)}m</strong></div><div class="metric-card"><span class="muted">Completed sessions</span><strong>${Number(data.completedFocusSessions || 0)}</strong></div><div class="metric-card"><span class="muted">Pomodoro focus</span><strong>${Math.floor(Number(data.pomodoroSeconds || 0) / 60)}m</strong></div><div class="metric-card"><span class="muted">Break time</span><strong>${Math.floor(Number(data.breakSeconds || 0) / 60)}m</strong></div></div><div class="bars">${bars.map((bar) => `<div class="bar-wrap"><div class="bar" title="${Math.floor(Number(bar.focusSeconds || 0) / 60)} minutes" style="height:${Math.max(4, Math.round(Number(bar.focusSeconds || 0) / max * 150))}px"></div><span>${esc(String(bar.date).slice(5))}</span></div>`).join('')}</div></section><section class="card"><div class="card-head"><div><h3>Tasks and attribution</h3><p>Only sessions with a real task ID are attributed.</p></div><span class="pill">${Number(data.taskTotals?.completed || 0)} / ${Number(data.taskTotals?.total || 0)} complete</span></div><div class="goal-list">${taskRows.length ? taskRows.map((row) => `<div class="goal"><span class="action-symbol">◷</span><span><b class="goal-title">${esc(row.title || 'Unassigned')}</b><br><small class="muted">${Math.floor(Number(row.activeSeconds || 0) / 60)} minutes · ${Number(row.sessions || 0)} sessions</small></span></div>`).join('') : '<p class="muted">No focus sessions have been linked to tasks in this period.</p>'}</div><div class="progress-row"><span>Task completion</span><b>${Number(data.taskTotals?.total || 0) ? Math.round(Number(data.taskTotals.completed || 0) / Number(data.taskTotals.total) * 100) : 0}%</b></div></section>`; const illustrative = content.querySelector('.stats-grid + .card'); if (illustrative) illustrative.remove(); }
+setInterval(syncPomodoroVisual, 250);
+setInterval(syncStudyStreak, 250);
+setInterval(syncRemoteTasks, 15_000);
+setInterval(syncRemoteStats, 15_000);
+document.addEventListener('click', (event) => { if (event.target.closest?.('[data-action="theme"]')) toggleTheme(); });
 mountLanding();
+setTimeout(async () => { const restored = await restoreAuthenticatedSession(); if (restored && document.querySelector('.topbar')) mountApp('dashboard'); await syncRemotePreferences(); await syncRemoteTasks(); syncRemoteStats(); if (restored && learningProfileNeedsOnboarding()) setTimeout(() => openLearningWizard({ afterSave: 'dashboard' }), 80); }, 250);
 
 

@@ -11,12 +11,15 @@ This repository contains a polished browser UI plus a Node.js/Fastify API MVP. T
 - Matching flow for random pods, preferred matches, one-to-one study and private groups.
 - Language and learning-path selection across English, Telugu, Hindi, Malayalam, Kannada and Tamil.
 - Searchable education catalogue with exams, degrees, careers and research pathways kept as separate types.
+- Versioned learning taxonomy with searchable aliases, source/verification metadata, context-specific subjects, one-time onboarding, multiple learning profiles and session-only subject overrides.
 - Study room with default-muted controls, timer, participant states, text chat, reactions/raise-hand feedback and reconnection-friendly room state.
+- Optional authenticated live-media signalling for real pods. Camera and microphone remain off until the user explicitly enables them; media is not recorded.
 - Friendly wellness reminder after 60 minutes of continuous active focus; pauses do not count, and a meaningful break resets the interval.
 - Server-backed room chat with member-only retrieval, 2,000-character validation, 30-day deletion, reports and administrator-reviewed room moderation.
-- Optional women-only one-to-one matching preference enforced by the backend without silent fallback; profile supports optional age, private gender and safe cartoon avatar IDs.
+- Optional women-only one-to-one matching preference enforced by the backend without silent fallback; profile supports optional age, private gender, safe cartoon avatar IDs and protected 2 MiB profile-photo storage.
 - Statistics view that distinguishes recorded focus time from self-reported task completion.
 - Local preview persistence using `localStorage`; Docker/API persistence uses SQLite in a named volume.
+- Session authentication uses HTTP-only cookies, CSRF tokens and server-side scrypt password hashes. Local non-production tests may use explicit demo headers; production disables demo identity.
 - Beginner-readable source with no secrets or external service credentials.
 
 ## Run locally
@@ -51,36 +54,46 @@ docker compose up --build -d
 ```
 
 The default URL is `http://localhost:8080`; set `PUNKPOD_PORT` in `.env` to
-change the host port. Nginx proxies `/api/*` to Fastify. The backend uses a
-temporary `x-user-id` header identity for development, not production auth.
+change the host port. Nginx proxies `/api/*` to Fastify. The backend uses
+session authentication in production. Non-production local runs can opt into
+the explicit `X-Demo-Auth: true` plus `X-User-Id` compatibility path; the
+Docker Compose service disables it.
 
-## Backend MVP
+## Backend API
 
 The `backend/` directory contains a TypeScript Fastify API with SQLite
 persistence and a seeded catalogue. From `backend/`, run `npm install`, then
-`npm run typecheck`, `npm run build`, and `npm start`. API routes are versioned
-under `/api/v1` and use the `x-user-id` header as a temporary MVP identity
-boundary.
+`npm run typecheck`, `npm run build`, `npm test`, and `npm start`. API routes are
+versioned under `/api/v1`; migrations `001_initial.sql` through
+`008_rooms_moderation.sql` are applied in order at startup.
 
-## Production architecture to add next
+The API includes account registration/login, session revocation and CSRF
+protection; taxonomy browsing and missing-entry requests; persistent learning
+profiles; context-aware matching; task periods and idempotent focus events;
+Asia/Kolkata statistics; protected profile photos; room reports, scoped
+restrictions, suspensions and appeals; and short-lived WebRTC signalling. See
+`backend/README.md` for route and configuration details.
 
-The MVP is structured so the production implementation can add:
+## Remaining deployment work
 
-1. Real authentication replacing the development header identity.
-2. PostgreSQL migrations with unique constraints for pod capacity and duplicate memberships.
-3. Server-side sessions or JWT rotation, role-based access control, rate limiting, blocking/reporting and minor-safety rules.
-4. WebRTC or an approved managed real-time provider for audio/video; the current build does not fake live media.
-5. Payment-provider sandbox integration with server-side entitlement checks; proposed ₹99 pricing is configuration only.
-6. CI, browser tests, accessibility checks, environment configuration and deployment.
+The current implementation still needs operational work before a public launch:
+
+1. Run behind HTTPS with a real `PUBLIC_ORIGIN`, secure operational headers and a reviewed reverse-proxy configuration.
+2. Choose a production database/backup strategy if one SQLite instance and persistent disk are not sufficient for the expected load.
+3. Configure a real mailer for password reset and email verification, and exercise the account-recovery flows.
+4. Configure suitable STUN/TURN infrastructure for cross-network WebRTC; local signalling and browser negotiation are implemented, but no hosted media service is included.
+5. Add CI, browser/device permission tests, accessibility checks, monitoring, encrypted backups and an operational secret-management process.
+6. Integrate a payment sandbox only if the product scope is approved; no payment provider or entitlement billing is configured.
 
 The 30-day chat policy applies to room and direct-message records. Cleanup runs
-when the API starts and hourly while it is running. SQLite is persistent only
-where the deployment provides persistent disk/volume storage; it is not cloud
-storage by itself. Audio/video recording is not implemented.
+when the API starts and hourly while it is running. SQLite and private profile
+media are persistent only where the deployment provides protected disk/volume
+storage; they are not cloud storage by themselves. Audio/video recording is
+not implemented.
 
-The current test suite covers the domain rules that can be verified without a
-backend: pod capacity, task completion percentages, catalogue search, and
-default entitlements. The browser UI remains intentionally dependency-free.
+The current test suites cover frontend timer/domain rules and backend auth,
+activity, media, task, focus, room, moderation and migration compatibility.
+The browser UI remains intentionally dependency-free.
 
 See `docs/DELIVERY_STATUS.md` for the verified limitations and handoff.
 

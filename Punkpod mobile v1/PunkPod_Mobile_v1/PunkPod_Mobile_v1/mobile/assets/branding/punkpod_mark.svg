@@ -1,0 +1,9 @@
+<svg width="320" height="96" viewBox="0 0 320 96" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="320" height="96" rx="28" fill="#181A1F"/>
+  <circle cx="52" cy="48" r="28" fill="#D8F36A"/>
+  <path d="M39 51C39 42.1634 44.8203 35 52 35C59.1797 35 65 42.1634 65 51V59H59V51C59 46.0294 55.866 42 52 42C48.134 42 45 46.0294 45 51V59H39V51Z" fill="#181A1F"/>
+  <rect x="35" y="54" width="7" height="15" rx="3.5" fill="#181A1F"/>
+  <rect x="62" y="54" width="7" height="15" rx="3.5" fill="#181A1F"/>
+  <path d="M46 70C48.3667 72.6667 55.6333 72.6667 58 70" stroke="#181A1F" stroke-width="4" stroke-linecap="round"/>
+  <text x="96" y="61" fill="#F7F4EE" font-family="Arial, sans-serif" font-size="34" font-weight="700" letter-spacing="-1">PunkPod</text>
+</svg>

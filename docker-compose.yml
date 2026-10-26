@@ -10,10 +10,14 @@ services:
   backend:
     build: ./backend
     environment:
+      NODE_ENV: production
       PORT: 8787
       HOST: 0.0.0.0
       DATABASE_FILE: /app/data/punkpod.db
       PREMIUM_ENABLED: "false"
+      ALLOW_DEMO_AUTH: "false"
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
+      MEDIA_DIRECTORY: /app/data/media
     volumes:
       - punkpod-data:/app/data
     expose:

@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+# Lightweight project wrapper for environments where the Gradle distribution is managed externally.
+set -eu
+if command -v gradle >/dev/null 2>&1; then
+  exec gradle "$@"
+fi
+printf '%s\n' "Gradle is not installed. Run this project through Flutter or install Gradle 8.7+." >&2
+exit 1

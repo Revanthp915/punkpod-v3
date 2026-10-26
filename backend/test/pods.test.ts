@@ -20,7 +20,7 @@ async function withApp(run: (app: ReturnType<typeof buildApp>) => Promise<void>)
 const match = (app: ReturnType<typeof buildApp>, userId: string) => app.inject({
   method: 'POST',
   url: '/api/v1/matching',
-  headers: { 'x-user-id': userId },
+  headers: { 'x-user-id': userId, 'x-demo-auth': 'true' },
   payload: { mode: 'Random pod', language: 'English', learningPath: 'Computer Science & AI' },
 });
 
@@ -34,13 +34,13 @@ test('pod detail reports stable identity, capacity, member count, and members', 
     assert.equal(typeof pod.invitationCode, 'string');
     assert.equal(pod.podType, 'study');
 
-    const detail = await app.inject({ method: 'GET', url: `/api/v1/pods/${pod.id}`, headers: { 'x-user-id': 'member-1' } });
+     const detail = await app.inject({ method: 'GET', url: `/api/v1/pods/${pod.id}`, headers: { 'x-user-id': 'member-1', 'x-demo-auth': 'true' } });
     assert.equal(detail.statusCode, 200);
     assert.equal(detail.json().id, pod.id);
     assert.equal(detail.json().memberCount, 1);
     assert.deepEqual(detail.json().members.map((member: { id: string }) => member.id), ['member-1']);
 
-    const forbidden = await app.inject({ method: 'GET', url: `/api/v1/pods/${pod.id}`, headers: { 'x-user-id': 'not-a-member' } });
+     const forbidden = await app.inject({ method: 'GET', url: `/api/v1/pods/${pod.id}`, headers: { 'x-user-id': 'not-a-member', 'x-demo-auth': 'true' } });
     assert.equal(forbidden.statusCode, 403);
   });
 });

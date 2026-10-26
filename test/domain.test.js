@@ -14,6 +14,9 @@ import {
   normaliseDurationMinutes,
   sessionKind,
   taskCompletionPercentage,
+  achievementKeysForEvent,
+  normaliseTimerSettings,
+  tasksForPeriod,
 } from '../src/domain.js';
 
 const catalogue = [
@@ -87,4 +90,21 @@ test('focus reminder uses continuous focus time and supports a later snooze', ()
   assert.equal(focusReminderDue(3600, 0), true);
   assert.equal(focusReminderDue(3610, 3600), false);
   assert.equal(focusReminderDue(4500, 3600), true);
+});
+
+test('timer settings use the new 60 minute standard and safely clamp saved values', () => {
+  assert.deepEqual(normaliseTimerSettings({}), { focus: 60, pomodoro: 25, shortBreak: 10, longBreak: 20, pomodoroIntervals: 4 });
+  assert.equal(normaliseTimerSettings({ focus: 0, pomodoroIntervals: 99 }).focus, 1);
+  assert.equal(normaliseTimerSettings({ focus: 0, pomodoroIntervals: 99 }).pomodoroIntervals, 12);
+});
+
+test('task periods filter unknown legacy tasks into today', () => {
+  const tasks = [{ period: 'today' }, { period: 'this-week' }, {}, { period: 'later' }];
+  assert.equal(tasksForPeriod(tasks, 'today').length, 2);
+  assert.equal(tasksForPeriod(tasks, 'week').length, 1);
+});
+
+test('achievement events are deduplicated', () => {
+  assert.deepEqual(achievementKeysForEvent('focus-complete', ['first-focus']), ['first-focus']);
+  assert.deepEqual(achievementKeysForEvent('task-complete', []), ['first-task']);
 });
