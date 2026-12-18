@@ -41,7 +41,7 @@ The UI presents these boundaries honestly. It is a functional browser preview, n
 
 ## Exact next handoff
 
-On a developer machine with Node.js 20+, run the root tests and from
+On a developer machine with Node.js 22+, run the root tests and from
 `backend/` run `npm test`, `npm run typecheck`, and `npm run build`. Then run a
 manual browser flow for auth/session restoration, Standard Focus/Pomodoro,
 tasks/statistics, profile media, room moderation and explicit RTC permissions.

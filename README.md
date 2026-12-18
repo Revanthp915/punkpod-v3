@@ -32,7 +32,7 @@ python -m http.server 4173
 # then open http://localhost:4173
 ```
 
-The browser preview has no runtime dependencies. Node.js 20+ is used only for
+The browser preview has no runtime dependencies. Node.js 22+ is used only for
 the pure domain test suite:
 
 ```bash
@@ -65,7 +65,7 @@ The `backend/` directory contains a TypeScript Fastify API with SQLite
 persistence and a seeded catalogue. From `backend/`, run `npm install`, then
 `npm run typecheck`, `npm run build`, `npm test`, and `npm start`. API routes are
 versioned under `/api/v1`; migrations `001_initial.sql` through
-`008_rooms_moderation.sql` are applied in order at startup.
+`009_learning_profiles.sql` are applied in order at startup.
 
 The API includes account registration/login, session revocation and CSRF
 protection; taxonomy browsing and missing-entry requests; persistent learning

@@ -5,7 +5,7 @@
   "description": "PunkPod dependency-free browser preview",
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/activity.test.js test/domain.test.js test/learning.test.js test/timer.test.js",
     "test:watch": "node --test --watch",
     "serve": "node dev-server.cjs"
   },

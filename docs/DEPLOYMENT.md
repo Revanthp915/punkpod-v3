@@ -8,7 +8,7 @@ demo identity is disabled.
 
 ## Prerequisites
 
-- Node.js 20+ for the frontend and backend checks.
+- Node.js 22+ (Node 24 LTS recommended) for the frontend and backend checks.
 - Docker Desktop (Windows) or Docker Engine plus the Compose plugin (Linux) for
   the container path.
 - HTTPS and a TLS-terminating reverse proxy before any public deployment.
@@ -38,7 +38,7 @@ npm run dev
 
 Set `DATABASE_FILE` and `MEDIA_DIRECTORY` when you need an isolated database or
 private-media directory. Migrations `001_initial.sql` through
-`008_rooms_moderation.sql` run in order when the service starts.
+`009_learning_profiles.sql` run in order when the service starts.
 
 ## Windows
 

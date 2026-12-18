@@ -4,7 +4,7 @@ Date: 2026-10-19 (Asia/Calcutta)
 
 ## Baseline and recovery
 
-- Audited the active workspace at `C:\Users\vijay\omnirush.ai` rather than assuming it matched a Windows checkout.
+- Audited the active local workspace rather than assuming it matched a Windows checkout.
 - No version-control checkpoint was created; changes remain uncommitted by instruction.
 - Created `PunkPod-Project.pre-audit.zip` as a recoverable pre-change backup. It has the same SHA-256 as the existing baseline archive: `DAF645313D67241F7199AAFCC36EF914329975AAA7D413527FD8D17F205A04B8`.
 - The existing project is a dependency-free static frontend plus a Fastify/TypeScript/SQLite backend. The frontend still has a localStorage fallback; production backend identity now uses HTTP-only sessions, while explicit demo headers remain limited to non-production local runs.

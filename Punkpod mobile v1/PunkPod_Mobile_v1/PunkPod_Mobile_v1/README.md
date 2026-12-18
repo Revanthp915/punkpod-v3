@@ -1,6 +1,6 @@
 # PunkPod Mobile v1
 
-PunkPod Mobile v1 is a **separate native Flutter application** with genuine Android and iOS targets. It is not a website, PWA, or web wrapper. The existing PunkPod website at `C:/Users/vijay/omnirush.ai` was inspected and left untouched.
+PunkPod Mobile v1 is a **separate native Flutter application** with genuine Android and iOS targets. It is not a website, PWA, or web wrapper. The existing PunkPod website was inspected and left untouched.
 
 ## What is implemented
 
@@ -13,10 +13,10 @@ PunkPod Mobile v1 is a **separate native Flutter application** with genuine Andr
 
 ## Safe project boundary
 
-This project lives beside the existing website at:
+This project lives in the `Punkpod mobile v1/PunkPod_Mobile_v1/PunkPod_Mobile_v1` folder of the repository:
 
 ```text
-C:/Users/vijay/PunkPod_Mobile_v1
+Punkpod mobile v1/PunkPod_Mobile_v1/PunkPod_Mobile_v1/
 ```
 
 Do not run generators over the existing website. Build outputs belong in ignored Flutter build folders or the separate `artifacts/android/` and `artifacts/ios/` directories when release packaging is authorized.
