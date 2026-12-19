@@ -113,7 +113,9 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
     const learningContext = resolveLearningContext(db, userId, b);
     const sessionContextId = recordLearningSessionContext(db, userId, learningContext);
     const mode = text(b.mode, 'Random pod');
-    const capacity = preference === 'women-only' ? 2 : 6;
+    const oneToOne = preference === 'women-only' || /one[\s-]*to[\s-]*one|1\s*[:\-]\s*1/i.test(mode);
+    const capacity = oneToOne ? 2 : 6;
+    const podType = oneToOne ? 'one_to_one' : 'study';
     const subjectId = learningContext.subjectNodeId;
     const learningPath = learningContext.learningPath;
     const subjectScore = (candidateId: string | null) => {
@@ -153,7 +155,7 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
         GROUP BY p.id
         HAVING COUNT(pm.user_id) < p.capacity
         ORDER BY p.created_at
-      `).all(mode, capacity, learningContext.language, learningPath, learningPath, preference, preference === 'women-only' ? 'one_to_one' : 'study') as Array<{ id: string; primarySubjectId: string | null; language: string; studyStyle: string | null; sessionGoal: string | null; learningPath: string | null; createdAt: string; memberCount: number }>;
+      `).all(mode, capacity, learningContext.language, learningPath, learningPath, preference, podType) as Array<{ id: string; primarySubjectId: string | null; language: string; studyStyle: string | null; sessionGoal: string | null; learningPath: string | null; createdAt: string; memberCount: number }>;
       candidates.sort((left, right) => {
         const score = (candidate: typeof left) => subjectScore(candidate.primarySubjectId)
           + (candidate.language === learningContext.language ? 40 : 0)
@@ -175,7 +177,7 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
           mode,
           learningContext.language,
           learningPath || null,
-          preference === 'women-only' ? 'one_to_one' : 'study',
+          podType,
           capacity,
           invitationCode(),
           now(),

@@ -115,5 +115,6 @@ export function descendantNodes(nodes, parentId) {
 export function profileDisplay(profile) {
   const custom = profile?.metadata?.customProgrammeName || profile?.metadata?.customTopic;
   const labels = [nodeLabel(profile?.pathway), custom || nodeLabel(profile?.programme), nodeLabel(profile?.stage), nodeLabel(profile?.specialisation), nodeLabel(profile?.primarySubject)].filter(Boolean);
-  return labels.filter((label, index) => labels.indexOf(label) === index).join(' · ') || 'Learning profile';
+  const seen = new Set();
+  return labels.filter((label) => { const key = String(label).trim().toLowerCase(); if (seen.has(key)) return false; seen.add(key); return true; }).join(' · ') || 'Learning profile';
 }
