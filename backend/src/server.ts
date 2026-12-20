@@ -108,11 +108,12 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
     const avatarId = b.avatarId === undefined ? (previous?.avatarId ?? null) : (b.avatarId === null ? null : b.avatarId);
     if (age !== null && (!Number.isInteger(age) || age < 13 || age > 120)) return reply.code(400).send({ error: 'age must be a whole number from 13 to 120' });
     if (!validGenders.has(gender) || !validPreferences.has(matchingPreference)) return reply.code(400).send({ error: 'invalid gender or matchingPreference' });
+    const safePreference = matchingPreference === 'women-only' && gender !== 'female' ? 'any' : matchingPreference;
     if (avatarId !== null && !validAvatar(avatarId)) return reply.code(400).send({ error: 'avatarId must be a safe avatar identifier' });
     const timestamp = now();
     db.prepare('INSERT INTO users(id,name,email,created_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,email=COALESCE(excluded.email,users.email)').run(userId, name, text(b.email) || null, timestamp);
-    db.prepare('INSERT INTO profiles(user_id,language,learning_path,mode,onboarding_complete,age,gender,matching_preference,avatar_id,updated_at) VALUES (?,?,?,?,1,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET language=excluded.language,learning_path=excluded.learning_path,mode=excluded.mode,onboarding_complete=1,age=excluded.age,gender=excluded.gender,matching_preference=excluded.matching_preference,avatar_id=excluded.avatar_id,updated_at=excluded.updated_at').run(userId, text(b.language, 'English'), text(b.learningPath), text(b.mode, 'Focused pods'), age, gender, matchingPreference, avatarId, timestamp);
-    return reply.code(200).send({ userId, language: text(b.language, 'English'), learningPath: text(b.learningPath), mode: text(b.mode, 'Focused pods'), onboardingComplete: true, age, gender, matchingPreference, avatarId });
+    db.prepare('INSERT INTO profiles(user_id,language,learning_path,mode,onboarding_complete,age,gender,matching_preference,avatar_id,updated_at) VALUES (?,?,?,?,1,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET language=excluded.language,learning_path=excluded.learning_path,mode=excluded.mode,onboarding_complete=1,age=excluded.age,gender=excluded.gender,matching_preference=excluded.matching_preference,avatar_id=excluded.avatar_id,updated_at=excluded.updated_at').run(userId, text(b.language, 'English'), text(b.learningPath), text(b.mode, 'Focused pods'), age, gender, safePreference, avatarId, timestamp);
+    return reply.code(200).send({ userId, language: text(b.language, 'English'), learningPath: text(b.learningPath), mode: text(b.mode, 'Focused pods'), onboardingComplete: true, age, gender, matchingPreference: safePreference, avatarId });
   });
 
   app.post('/api/v1/matching', async (req, reply) => {

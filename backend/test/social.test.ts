@@ -142,3 +142,20 @@ test('friend presence reports online and last seen, and chat works both ways', a
     assert.equal(historyA.json()[0].mine, false);
   });
 });
+
+test('women-only preference is normalised to any for non-female profiles', async () => {
+  await withApp(async app => {
+    const male = await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: headers('man-profile'), payload: { name: 'Man', gender: 'male', matchingPreference: 'women-only' } });
+    assert.equal(male.statusCode, 200);
+    assert.equal(male.json().matchingPreference, 'any');
+    const fetched = await app.inject({ method: 'GET', url: '/api/v1/profile', headers: headers('man-profile') });
+    assert.equal(fetched.json().gender, 'male');
+    assert.equal(fetched.json().matchingPreference, 'any');
+
+    const female = await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: headers('woman-profile'), payload: { name: 'Woman', gender: 'female', matchingPreference: 'women-only' } });
+    assert.equal(female.statusCode, 200);
+    assert.equal(female.json().matchingPreference, 'women-only');
+    const fetchedFemale = await app.inject({ method: 'GET', url: '/api/v1/profile', headers: headers('woman-profile') });
+    assert.equal(fetchedFemale.json().matchingPreference, 'women-only');
+  });
+});
