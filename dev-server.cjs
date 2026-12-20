@@ -27,7 +27,7 @@ http.createServer((request, response) => {
   if (file.endsWith(path.sep)) file = path.join(file, 'index.html');
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html');
   try {
-    response.writeHead(200, { 'Content-Type': contentTypes[path.extname(file)] || 'application/octet-stream' });
+    response.writeHead(200, { 'Content-Type': contentTypes[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
     response.end(fs.readFileSync(file));
   } catch {
     response.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });

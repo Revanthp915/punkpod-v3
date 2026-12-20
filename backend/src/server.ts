@@ -75,6 +75,19 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
   app.addHook('onClose', async () => clearInterval(cleanupTimer));
   const isAdmin = (userId: string) => Boolean(db.prepare("SELECT 1 FROM users WHERE id=? AND role='admin'").get(userId));
   const memberOf = (podId: string, userId: string) => Boolean(db.prepare('SELECT 1 FROM pod_members WHERE pod_id=? AND user_id=?').get(podId, userId));
+  const areFriends = (a: string, b: string) => Boolean(db.prepare("SELECT 1 FROM friendships WHERE ((user_id=? AND friend_id=?) OR (user_id=? AND friend_id=?)) AND status='accepted' LIMIT 1").get(a, b, b, a));
+  const podDetail = (podId: string) => {
+    const pod = db.prepare(podSelect).get(podId) as PodRow | undefined;
+    if (!pod) return null;
+    let context: Record<string, unknown> = {};
+    try { context = JSON.parse(pod.contextJson || '{}'); } catch { /* malformed legacy context stays empty */ }
+    return {
+      ...pod,
+      subject: taxonomyNode(db, pod.primarySubjectId),
+      context,
+      members: db.prepare('SELECT u.id,u.name,pm.joined_at as joinedAt FROM pod_members pm JOIN users u ON u.id=pm.user_id WHERE pm.pod_id=? ORDER BY pm.joined_at').all(podId),
+    };
+  };
   registerLearning(app, db, currentUser, ensureUser);
 
   const health = async () => ({ ok: true, service: 'punkpod-api', premium: config.premiumEnabled, authentication: config.production ? 'session' : 'session-or-explicit-demo' });
@@ -201,6 +214,38 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
     };
     return reply.code(result.created ? 201 : 200).send(response);
   });
+  app.get('/api/v1/pods', async (req) => {
+    const me = currentUser(req);
+    return db.prepare(`
+      SELECT p.id, p.mode, p.language, p.learning_path AS learningPath, p.pod_type AS podType,
+             p.capacity, p.invitation_code AS invitationCode, p.created_at AS createdAt,
+             (SELECT COUNT(*) FROM pod_members x WHERE x.pod_id=p.id) AS memberCount,
+             (SELECT text FROM room_messages m WHERE m.pod_id=p.id ORDER BY m.created_at DESC LIMIT 1) AS lastMessage,
+             (SELECT created_at FROM room_messages m WHERE m.pod_id=p.id ORDER BY m.created_at DESC LIMIT 1) AS lastMessageAt
+      FROM pods p JOIN pod_members pm ON pm.pod_id=p.id
+      WHERE pm.user_id=?
+      ORDER BY COALESCE(lastMessageAt, p.created_at) DESC
+    `).all(me);
+  });
+  app.post('/api/v1/pods/join', async (req, reply) => {
+    const userId = currentUser(req);
+    const code = text(bodyOf(req).invitationCode).toUpperCase();
+    if (!code) return reply.code(400).send({ error: 'invitationCode is required' });
+    const podRow = db.prepare('SELECT id, capacity FROM pods WHERE upper(invitation_code)=?').get(code) as { id: string; capacity: number } | undefined;
+    if (!podRow) return reply.code(404).send({ error: 'invite code not found' });
+    if (db.prepare('SELECT 1 FROM room_restrictions WHERE pod_id=? AND user_id=? AND expires_at > ?').get(podRow.id, userId, now())) return reply.code(403).send({ error: 'temporarily restricted from this room' });
+    ensureUser(userId);
+    const join = db.transaction(() => {
+      if (memberOf(podRow.id, userId)) return { ok: true as const, created: false };
+      const count = (db.prepare('SELECT COUNT(*) AS count FROM pod_members WHERE pod_id=?').get(podRow.id) as { count: number }).count;
+      if (count >= podRow.capacity) return { ok: false as const };
+      db.prepare('INSERT OR IGNORE INTO pod_members(pod_id,user_id,joined_at) VALUES (?,?,?)').run(podRow.id, userId, now());
+      return { ok: true as const, created: true };
+    });
+    const result = join.immediate();
+    if (!result.ok) return reply.code(409).send({ error: 'pod is full' });
+    return reply.code(result.created ? 201 : 200).send(podDetail(podRow.id));
+  });
   app.get('/api/v1/pods/:id', async (req, reply) => { const podId = (req.params as { id: string }).id; const userId = currentUser(req); const pod = db.prepare(podSelect).get(podId) as PodRow | undefined; if (!pod) return reply.code(404).send({ error: 'pod not found' }); if (!memberOf(podId, userId)) return reply.code(403).send({ error: 'join the pod first' }); if (db.prepare("SELECT 1 FROM room_restrictions WHERE pod_id=? AND user_id=? AND expires_at > ?").get(podId, userId, now())) return reply.code(403).send({ error: 'temporarily restricted from this room' }); let context: Record<string, unknown> = {}; try { context = JSON.parse(pod.contextJson || '{}'); } catch { /* malformed legacy context stays empty */ } return { ...pod, subject: taxonomyNode(db, pod.primarySubjectId), context, members: db.prepare('SELECT u.id,u.name,pm.joined_at as joinedAt FROM pod_members pm JOIN users u ON u.id=pm.user_id WHERE pm.pod_id=? ORDER BY pm.joined_at').all(podId) }; });
   app.post('/api/v1/pods/:id/leave', async (req, reply) => { const result = db.prepare('DELETE FROM pod_members WHERE pod_id=? AND user_id=?').run((req.params as { id: string }).id, currentUser(req)); return result.changes ? { left: true } : reply.code(404).send({ error: 'membership not found' }); });
   app.get('/api/v1/pods/:id/messages', async (req, reply) => { const podId = (req.params as { id: string }).id; const userId = currentUser(req); if (!memberOf(podId, userId)) return reply.code(403).send({ error: 'join the pod first' }); if (db.prepare("SELECT 1 FROM room_restrictions WHERE pod_id=? AND user_id=? AND expires_at > ?").get(podId, userId, now())) return reply.code(403).send({ error: 'temporarily restricted from this room' }); const messages = db.prepare('SELECT m.id,m.pod_id as podId,m.text,m.reply_to as replyTo,m.created_at as createdAt,u.id as userId,u.name FROM room_messages m JOIN users u ON u.id=m.user_id WHERE m.pod_id=? ORDER BY m.created_at').all(podId) as Array<Record<string, unknown>>; const reactions = db.prepare('SELECT message_id as messageId,emoji,COUNT(*) as count FROM message_reactions WHERE message_id IN (SELECT id FROM room_messages WHERE pod_id=?) GROUP BY message_id,emoji').all(podId) as Array<Record<string, unknown>>; return messages.map(message => ({ ...message, messageId: message.id, roomId: message.podId, senderId: message.userId, timestamp: message.createdAt, reactions: reactions.filter(reaction => reaction.messageId === message.id).map(reaction => ({ emoji: reaction.emoji, count: reaction.count })) })); });
@@ -209,10 +254,101 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
   app.get('/api/v1/pods/:id/direct-messages/:userId', async (req, reply) => { const podId = (req.params as { id: string }).id; const otherUserId = (req.params as { userId: string }).userId; const userId = currentUser(req); const member = db.prepare('SELECT 1 FROM pod_members WHERE pod_id=? AND user_id=?').get(podId, userId) && db.prepare('SELECT 1 FROM pod_members WHERE pod_id=? AND user_id=?').get(podId, otherUserId); if (!member) return reply.code(403).send({ error: 'both users must be pod members' }); return db.prepare('SELECT id,from_user_id as fromUserId,to_user_id as toUserId,text,created_at as createdAt FROM direct_messages WHERE pod_id=? AND ((from_user_id=? AND to_user_id=?) OR (from_user_id=? AND to_user_id=?)) ORDER BY created_at').all(podId,userId,otherUserId,otherUserId,userId); });
   app.post('/api/v1/pods/:id/direct-messages/:userId', async (req, reply) => { const podId = (req.params as { id: string }).id; const toUserId = (req.params as { userId: string }).userId; const fromUserId = currentUser(req); const message = { id: id(), text: text(bodyOf(req).text), createdAt: now() }; if (!message.text || message.text.length > 2000 || toUserId === fromUserId) return reply.code(400).send({ error: 'a message to another member is required and must be at most 2000 characters' }); const members = db.prepare('SELECT COUNT(*) AS count FROM pod_members WHERE pod_id=? AND user_id IN (?,?)').get(podId,fromUserId,toUserId) as { count: number }; if (members.count !== 2) return reply.code(403).send({ error: 'both users must be pod members' }); ensureUser(fromUserId); ensureUser(toUserId); db.prepare('INSERT INTO direct_messages(id,pod_id,from_user_id,to_user_id,text,created_at) VALUES (?,?,?,?,?,?)').run(message.id,podId,fromUserId,toUserId,message.text,message.createdAt); return reply.code(201).send({ ...message, fromUserId, toUserId }); });
 
-  app.get('/api/v1/friends', async req => db.prepare('SELECT f.friend_id as friendId,u.name,f.status,f.created_at as createdAt FROM friendships f JOIN users u ON u.id=f.friend_id WHERE f.user_id=?').all(currentUser(req)));
+  app.get('/api/v1/friends', async req => {
+    const me = currentUser(req);
+    return db.prepare(`
+      SELECT DISTINCT CASE WHEN f.user_id=? THEN f.friend_id ELSE f.user_id END AS friendId,
+             u.name, f.status, f.created_at AS createdAt
+      FROM friendships f
+      JOIN users u ON u.id = CASE WHEN f.user_id=? THEN f.friend_id ELSE f.user_id END
+      WHERE (f.user_id=? OR f.friend_id=?) AND f.status='accepted'
+      ORDER BY u.name
+    `).all(me, me, me, me);
+  });
+  app.get('/api/v1/friends/overview', async req => {
+    const me = currentUser(req);
+    const serverTime = now();
+    const serverMs = Date.parse(serverTime);
+    const friends = db.prepare(`
+      SELECT DISTINCT CASE WHEN f.user_id=? THEN f.friend_id ELSE f.user_id END AS id, u.name, u.last_seen_at AS lastSeenAt
+      FROM friendships f
+      JOIN users u ON u.id = CASE WHEN f.user_id=? THEN f.friend_id ELSE f.user_id END
+      WHERE (f.user_id=? OR f.friend_id=?) AND f.status='accepted'
+      ORDER BY u.name
+    `).all(me, me, me, me) as Array<{ id: string; name: string; lastSeenAt: string | null }>;
+    const rows = friends.map(friend => {
+      const last = db.prepare('SELECT text, from_user_id AS fromUserId, created_at AS createdAt FROM friend_messages WHERE (from_user_id=? AND to_user_id=?) OR (from_user_id=? AND to_user_id=?) ORDER BY created_at DESC LIMIT 1').get(me, friend.id, friend.id, me) as { text?: string; fromUserId?: string; createdAt?: string } | undefined;
+      const unread = (db.prepare('SELECT COUNT(*) AS count FROM friend_messages WHERE from_user_id=? AND to_user_id=? AND read_at IS NULL').get(friend.id, me) as { count: number }).count;
+      const lastSeenMs = friend.lastSeenAt ? Date.parse(friend.lastSeenAt) : 0;
+      const online = Boolean(lastSeenMs && serverMs - lastSeenMs <= 60_000);
+      return { ...friend, lastSeenAt: friend.lastSeenAt || null, online, lastMessage: last?.text || '', lastMessageAt: last?.createdAt || '', lastMessageMine: last?.fromUserId === me, unread };
+    });
+    const incoming = db.prepare("SELECT i.id AS invitationId, i.from_user_id AS userId, u.name, i.pod_id AS podId, i.created_at AS createdAt FROM invitations i JOIN users u ON u.id=i.from_user_id WHERE i.to_user_id=? AND i.status='pending' ORDER BY i.created_at DESC").all(me);
+    const outgoing = db.prepare("SELECT i.id AS invitationId, i.to_user_id AS userId, u.name, i.pod_id AS podId, i.created_at AS createdAt FROM invitations i JOIN users u ON u.id=i.to_user_id WHERE i.from_user_id=? AND i.status='pending' ORDER BY i.created_at DESC").all(me);
+    return { friends: rows, incoming, outgoing, serverTime };
+  });
+  app.post('/api/v1/presence', async req => {
+    const userId = currentUser(req);
+    ensureUser(userId);
+    const timestamp = now();
+    db.prepare('UPDATE users SET last_seen_at=? WHERE id=?').run(timestamp, userId);
+    return { ok: true, serverTime: timestamp };
+  });
+  app.delete('/api/v1/friends/:friendId', async (req, reply) => {
+    const me = currentUser(req);
+    const friendId = (req.params as { friendId: string }).friendId;
+    const removed = db.prepare('DELETE FROM friendships WHERE (user_id=? AND friend_id=?) OR (user_id=? AND friend_id=?)').run(me, friendId, friendId, me);
+    return removed.changes ? { removed: true } : reply.code(404).send({ error: 'friendship not found' });
+  });
+  app.get('/api/v1/friends/:friendId/messages', async (req, reply) => {
+    const me = currentUser(req);
+    const friendId = (req.params as { friendId: string }).friendId;
+    if (!areFriends(me, friendId)) return reply.code(403).send({ error: 'friends only' });
+    db.prepare('UPDATE friend_messages SET read_at=? WHERE from_user_id=? AND to_user_id=? AND read_at IS NULL').run(now(), friendId, me);
+    const rows = db.prepare('SELECT id, from_user_id AS fromUserId, to_user_id AS toUserId, text, created_at AS createdAt FROM friend_messages WHERE (from_user_id=? AND to_user_id=?) OR (from_user_id=? AND to_user_id=?) ORDER BY created_at').all(me, friendId, friendId, me) as Array<Record<string, unknown>>;
+    return rows.map(row => ({ ...row, mine: row.fromUserId === me }));
+  });
+  app.post('/api/v1/friends/:friendId/messages', async (req, reply) => {
+    const me = currentUser(req);
+    const friendId = (req.params as { friendId: string }).friendId;
+    if (!areFriends(me, friendId)) return reply.code(403).send({ error: 'friends only' });
+    const messageText = text(bodyOf(req).text);
+    if (!messageText || messageText.length > 2000) return reply.code(400).send({ error: 'text is required and must be at most 2000 characters' });
+    ensureUser(me);
+    const message = { id: id(), fromUserId: me, toUserId: friendId, text: messageText, createdAt: now(), mine: true };
+    db.prepare('INSERT INTO friend_messages(id,from_user_id,to_user_id,text,created_at) VALUES (?,?,?,?,?)').run(message.id, me, friendId, message.text, message.createdAt);
+    return reply.code(201).send(message);
+  });
   app.get('/api/v1/friends/invitations', async req => db.prepare("SELECT id,from_user_id as fromUserId,to_user_id as toUserId,pod_id as podId,status,created_at as createdAt FROM invitations WHERE from_user_id=? OR to_user_id=? ORDER BY created_at DESC").all(currentUser(req), currentUser(req)));
-  app.post('/api/v1/friends/invitations', async (req, reply) => { const b = bodyOf(req); const fromUserId = currentUser(req); const toUserId = text(b.toUserId); if (!toUserId || toUserId === fromUserId) return reply.code(400).send({ error: 'a different toUserId is required' }); ensureUser(fromUserId); ensureUser(toUserId); const invitation = { id: id(), fromUserId, toUserId, podId: text(b.podId) || null, status: 'pending', createdAt: now() }; db.prepare('INSERT INTO invitations(id,from_user_id,to_user_id,pod_id,status,created_at) VALUES (?,?,?,?,?,?)').run(invitation.id,invitation.fromUserId,invitation.toUserId,invitation.podId,invitation.status,invitation.createdAt); return reply.code(201).send(invitation); });
-  app.patch('/api/v1/friends/invitations/:id', async (req, reply) => { const status = text(bodyOf(req).status); if (!['accepted','declined'].includes(status)) return reply.code(400).send({ error: 'status must be accepted or declined' }); const inviteId = (req.params as { id: string }).id; const invitation = db.prepare('SELECT * FROM invitations WHERE id=? AND to_user_id=?').get(inviteId,currentUser(req)) as Record<string, unknown> | undefined; if (!invitation) return reply.code(404).send({ error: 'invitation not found' }); db.prepare('UPDATE invitations SET status=? WHERE id=?').run(status,inviteId); if (status === 'accepted') db.prepare('INSERT OR IGNORE INTO friendships(user_id,friend_id,status,created_at) VALUES (?,?,?,?)').run(invitation.from_user_id,currentUser(req),'accepted',now()); return { id: inviteId, status }; });
+  app.post('/api/v1/friends/invitations', async (req, reply) => {
+    const b = bodyOf(req);
+    const fromUserId = currentUser(req);
+    const toUserId = text(b.toUserId);
+    if (!toUserId || toUserId === fromUserId) return reply.code(400).send({ error: 'a different toUserId is required' });
+    ensureUser(fromUserId);
+    ensureUser(toUserId);
+    if (areFriends(fromUserId, toUserId)) return reply.code(409).send({ error: 'already friends' });
+    const pending = db.prepare("SELECT id, from_user_id as fromUserId, to_user_id as toUserId, pod_id as podId, status, created_at as createdAt FROM invitations WHERE status='pending' AND ((from_user_id=? AND to_user_id=?) OR (from_user_id=? AND to_user_id=?)) LIMIT 1").get(fromUserId, toUserId, toUserId, fromUserId) as Record<string, unknown> | undefined;
+    if (pending) return reply.code(200).send({ ...pending, existing: true });
+    const invitation = { id: id(), fromUserId, toUserId, podId: text(b.podId) || null, status: 'pending', createdAt: now() };
+    db.prepare('INSERT INTO invitations(id,from_user_id,to_user_id,pod_id,status,created_at) VALUES (?,?,?,?,?,?)').run(invitation.id, invitation.fromUserId, invitation.toUserId, invitation.podId, invitation.status, invitation.createdAt);
+    return reply.code(201).send(invitation);
+  });
+  app.patch('/api/v1/friends/invitations/:id', async (req, reply) => {
+    const status = text(bodyOf(req).status);
+    if (!['accepted', 'declined'].includes(status)) return reply.code(400).send({ error: 'status must be accepted or declined' });
+    const inviteId = (req.params as { id: string }).id;
+    const me = currentUser(req);
+    const invitation = db.prepare('SELECT * FROM invitations WHERE id=? AND to_user_id=?').get(inviteId, me) as Record<string, unknown> | undefined;
+    if (!invitation) return reply.code(404).send({ error: 'invitation not found' });
+    db.prepare('UPDATE invitations SET status=? WHERE id=?').run(status, inviteId);
+    if (status === 'accepted') {
+      ensureUser(String(invitation.from_user_id));
+      db.prepare('INSERT OR IGNORE INTO friendships(user_id,friend_id,status,created_at) VALUES (?,?,?,?)').run(invitation.from_user_id, me, 'accepted', now());
+      db.prepare('INSERT OR IGNORE INTO friendships(user_id,friend_id,status,created_at) VALUES (?,?,?,?)').run(me, invitation.from_user_id, 'accepted', now());
+    }
+    return { id: inviteId, status };
+  });
 
   registerActivity(app, db, currentUser);
   registerMedia(app, db, authenticatedUser, { directory: config.mediaDirectory });
