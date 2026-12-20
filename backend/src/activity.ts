@@ -104,7 +104,7 @@ function normalizeDateBucket(value: unknown, fallback: unknown) {
   return activityDate(new Date());
 }
 
-function normalizePeriod(value: unknown, fallback: 'today' | 'week' | 'month' = 'today') {
+function normalizePeriod(value: unknown, fallback: 'today' | 'week' | 'month' | 'last7' = 'today') {
   if (value === undefined) return fallback;
   if (value === null || text(value) === '') return null;
   return normalizeActivityPeriod(value);

@@ -10,7 +10,7 @@ export const ACTIVITY_TIME_ZONE = 'Asia/Kolkata';
 const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type ActivityPeriod = 'today' | 'week' | 'month';
+export type ActivityPeriod = 'today' | 'week' | 'month' | 'last7';
 
 export type ActivitySession = {
   id?: string;
@@ -77,6 +77,10 @@ const PERIOD_ALIASES: Record<string, ActivityPeriod> = {
   'this month': 'month',
   'this-month': 'month',
   this_month: 'month',
+  last7: 'last7',
+  '7d': 'last7',
+  'last-7': 'last7',
+  'last 7 days': 'last7',
 };
 
 export function normalizeActivityPeriod(value: unknown): ActivityPeriod | null {
@@ -152,6 +156,9 @@ export function periodBounds(periodValue: unknown = 'today', reference: unknown 
     startDate = datePartsToString(year, month, 1);
     const nextMonth = new Date(Date.UTC(year, month, 1));
     endDate = datePartsToString(nextMonth.getUTCFullYear(), nextMonth.getUTCMonth() + 1, nextMonth.getUTCDate());
+  } else if (period === 'last7') {
+    startDate = addDays(today, -6);
+    endDate = addDays(today, 1);
   }
 
   const start = new Date(localDateMs(startDate));
