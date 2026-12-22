@@ -12,5 +12,8 @@ coverage/
 *.db-wal
 *.zip
 
+# Local UI backup copies and screenshots
+.ui-backup/
+
 # Local OmniRush configuration and session attachments
 .opencode/
