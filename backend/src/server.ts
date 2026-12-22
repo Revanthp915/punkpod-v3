@@ -39,6 +39,8 @@ type PodRow = {
   learningPath: string | null;
   podType: string;
   capacity: number;
+  womenOnly?: number;
+  privateGroup?: number;
   invitationCode: string | null;
   createdAt: string;
   memberCount: number;
@@ -51,7 +53,7 @@ type PodRow = {
 
 const podSelect = `
   SELECT p.id,p.mode,p.language,p.learning_path as learningPath,
-         p.pod_type as podType,p.capacity,p.invitation_code as invitationCode,
+         p.pod_type as podType,p.capacity,p.women_only as womenOnly,p.private_group as privateGroup,p.invitation_code as invitationCode,
          p.created_at as createdAt,COUNT(pm.user_id) as memberCount,
          p.learning_profile_id as learningProfileId,p.primary_subject_id as primarySubjectId,
          p.study_style as studyStyle,p.session_goal as sessionGoal,p.context_json as contextJson
@@ -127,7 +129,12 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
     const learningContext = resolveLearningContext(db, userId, b);
     const sessionContextId = recordLearningSessionContext(db, userId, learningContext);
     const mode = text(b.mode, 'Random pod');
-    const oneToOne = preference === 'women-only' || /one[\s-]*to[\s-]*one|1\s*[:\-]\s*1/i.test(mode);
+    const isPrivate = /private/i.test(mode);
+    const randomMode = /random/i.test(mode);
+    const randomFlag = randomMode ? 1 : 0;
+    const oneToOne = /one[\s-]*to[\s-]*one|1\s*[:\-]\s*1/i.test(mode);
+    const womenOnly = preference === 'women-only' && oneToOne;
+    const womenOnlyFlag = womenOnly ? 1 : 0;
     const capacity = oneToOne ? 2 : 6;
     const podType = oneToOne ? 'one_to_one' : 'study';
     const subjectId = learningContext.subjectNodeId;
@@ -148,28 +155,27 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
     const transaction = db.transaction(() => {
       const existing = db.prepare(`
         SELECT p.id FROM pods p JOIN pod_members pm ON pm.pod_id=p.id
-        WHERE p.mode=? AND p.language=? AND p.capacity=?
-          AND (p.learning_path=? OR p.learning_path IS NULL OR ?='')
-          AND (p.primary_subject_id=? OR p.primary_subject_id IS NULL OR ? IS NULL)
+        WHERE p.mode=? AND p.language=? AND p.capacity=? AND p.pod_type=? AND p.women_only=? AND p.private_group=0
+          AND (?=1 OR p.learning_path=? OR p.learning_path IS NULL OR ?='')
+          AND (?=1 OR p.primary_subject_id=? OR p.primary_subject_id IS NULL OR ? IS NULL)
           AND pm.user_id=? LIMIT 1
-      `).get(mode, learningContext.language, capacity, learningPath, learningPath, subjectId, subjectId, userId) as { id: string } | undefined;
+      `).get(mode, learningContext.language, capacity, podType, womenOnlyFlag, randomFlag, learningPath, learningPath, randomFlag, subjectId, subjectId, userId) as { id: string } | undefined;
       if (existing) return { podId: existing.id, created: false };
-      const candidates = db.prepare(`
+      const candidates = (isPrivate ? [] : db.prepare(`
         SELECT p.id,p.primary_subject_id as primarySubjectId,p.language,p.study_style as studyStyle,
                p.session_goal as sessionGoal,p.learning_path as learningPath,p.created_at as createdAt,
                COUNT(pm.user_id) as memberCount
         FROM pods p
         LEFT JOIN pod_members pm ON pm.pod_id=p.id
         LEFT JOIN profiles candidate ON candidate.user_id=pm.user_id
-        WHERE p.mode=? AND p.capacity=?
+        WHERE p.mode=? AND p.capacity=? AND p.pod_type=? AND p.women_only=? AND p.private_group=0
           AND (p.language=? OR p.language IS NULL)
-          AND (p.learning_path=? OR p.learning_path IS NULL OR ?='')
-          AND (?='any' OR (candidate.gender='female' AND candidate.matching_preference='women-only'))
-          AND p.pod_type=?
+          AND (?=1 OR p.learning_path=? OR p.learning_path IS NULL OR ?='')
+          AND (?=0 OR NOT EXISTS (SELECT 1 FROM pod_members x JOIN profiles xp ON xp.user_id=x.user_id WHERE x.pod_id=p.id AND COALESCE(xp.gender,'unspecified')<>'female'))
         GROUP BY p.id
         HAVING COUNT(pm.user_id) < p.capacity
         ORDER BY p.created_at
-      `).all(mode, capacity, learningContext.language, learningPath, learningPath, preference, podType) as Array<{ id: string; primarySubjectId: string | null; language: string; studyStyle: string | null; sessionGoal: string | null; learningPath: string | null; createdAt: string; memberCount: number }>;
+      `).all(mode, capacity, podType, womenOnlyFlag, learningContext.language, randomFlag, learningPath, learningPath, womenOnlyFlag)) as Array<{ id: string; primarySubjectId: string | null; language: string; studyStyle: string | null; sessionGoal: string | null; learningPath: string | null; createdAt: string; memberCount: number }>;
       candidates.sort((left, right) => {
         const score = (candidate: typeof left) => subjectScore(candidate.primarySubjectId)
           + (candidate.language === learningContext.language ? 40 : 0)
@@ -184,8 +190,8 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
         db.prepare(`
           INSERT INTO pods(
             id,mode,language,learning_path,pod_type,capacity,invitation_code,created_at,
-            learning_profile_id,primary_subject_id,study_style,session_goal,context_json
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            learning_profile_id,primary_subject_id,study_style,session_goal,context_json,women_only,private_group
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         `).run(
           podId,
           mode,
@@ -200,6 +206,8 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
           learningContext.studyStyle,
           learningContext.sessionGoal,
           JSON.stringify(learningContext.context),
+          womenOnlyFlag,
+          isPrivate ? 1 : 0,
         );
       }
       db.prepare('INSERT INTO pod_members(pod_id,user_id,joined_at) VALUES (?,?,?) ON CONFLICT(pod_id,user_id) DO NOTHING').run(podId, userId, now());
@@ -232,8 +240,9 @@ export function buildApp(db = createDatabase(config.databaseFile)): FastifyInsta
     const userId = currentUser(req);
     const code = text(bodyOf(req).invitationCode).toUpperCase();
     if (!code) return reply.code(400).send({ error: 'invitationCode is required' });
-    const podRow = db.prepare('SELECT id, capacity FROM pods WHERE upper(invitation_code)=?').get(code) as { id: string; capacity: number } | undefined;
+    const podRow = db.prepare('SELECT id, capacity, women_only AS womenOnly FROM pods WHERE upper(invitation_code)=?').get(code) as { id: string; capacity: number; womenOnly: number } | undefined;
     if (!podRow) return reply.code(404).send({ error: 'invite code not found' });
+    if (podRow.womenOnly && (db.prepare('SELECT gender FROM profiles WHERE user_id=?').get(userId) as { gender?: string } | undefined)?.gender !== 'female') return reply.code(403).send({ error: 'women-only pod' });
     if (db.prepare('SELECT 1 FROM room_restrictions WHERE pod_id=? AND user_id=? AND expires_at > ?').get(podRow.id, userId, now())) return reply.code(403).send({ error: 'temporarily restricted from this room' });
     ensureUser(userId);
     const join = db.transaction(() => {

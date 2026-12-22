@@ -159,3 +159,63 @@ test('women-only preference is normalised to any for non-female profiles', async
     assert.equal(fetchedFemale.json().matchingPreference, 'women-only');
   });
 });
+
+test('a man cannot be matched into a women-only pod that a woman created', async () => {
+  await withApp(async app => {
+    await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: headers('woman-1'), payload: { name: 'Woman One', gender: 'female', matchingPreference: 'women-only' } });
+    await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: headers('man-1'), payload: { name: 'Man One', gender: 'male', matchingPreference: 'any' } });
+    const womenPod = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('woman-1'), payload: { mode: 'One-to-one', language: 'English', learningPath: 'Computer Science & AI', matchingPreference: 'women-only' } });
+    assert.equal(womenPod.statusCode, 201);
+    assert.equal(womenPod.json().capacity, 2);
+    const manMatch = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('man-1'), payload: { mode: 'One-to-one', language: 'English', learningPath: 'Computer Science & AI', matchingPreference: 'any' } });
+    assert.equal(manMatch.statusCode, 201);
+    assert.notEqual(manMatch.json().id, womenPod.json().id);
+    const joinedByCode = await app.inject({ method: 'POST', url: '/api/v1/pods/join', headers: headers('man-1'), payload: { invitationCode: womenPod.json().invitationCode } });
+    assert.equal(joinedByCode.statusCode, 403);
+    assert.equal(joinedByCode.json().error, 'women-only pod');
+    await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: headers('woman-2'), payload: { name: 'Woman Two', gender: 'female', matchingPreference: 'any' } });
+    const joinedWoman = await app.inject({ method: 'POST', url: '/api/v1/pods/join', headers: headers('woman-2'), payload: { invitationCode: womenPod.json().invitationCode } });
+    assert.equal(joinedWoman.statusCode, 201);
+    assert.equal(joinedWoman.json().memberCount, 2);
+  });
+});
+
+test('women-only applies only to one-to-one pods', async () => {
+  await withApp(async app => {
+    await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: headers('woman-random'), payload: { name: 'Woman Random', gender: 'female', matchingPreference: 'women-only' } });
+    const created = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('woman-random'), payload: { mode: 'Random pod', language: 'English', matchingPreference: 'women-only' } });
+    assert.equal(created.statusCode, 201);
+    assert.equal(created.json().capacity, 6);
+    assert.equal(created.json().podType, 'study');
+    assert.equal(created.json().womenOnly, 0);
+  });
+});
+
+test('private groups are never joined by matching and only open by invite code', async () => {
+  await withApp(async app => {
+    const owner = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('owner-1'), payload: { mode: 'Private group', language: 'English', learningPath: 'Computer Science & AI' } });
+    assert.equal(owner.statusCode, 201);
+    assert.equal(owner.json().privateGroup, 1);
+    assert.equal(owner.json().capacity, 6);
+    const other = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('other-1'), payload: { mode: 'Private group', language: 'English', learningPath: 'Computer Science & AI' } });
+    assert.equal(other.statusCode, 201);
+    assert.notEqual(other.json().id, owner.json().id);
+    const joined = await app.inject({ method: 'POST', url: '/api/v1/pods/join', headers: headers('friend-1'), payload: { invitationCode: owner.json().invitationCode } });
+    assert.equal(joined.statusCode, 201);
+    assert.equal(joined.json().id, owner.json().id);
+    assert.equal(joined.json().memberCount, 2);
+  });
+});
+
+test('random pod joins an open pod while preferred match keeps the learning path', async () => {
+  await withApp(async app => {
+    const first = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('random-1'), payload: { mode: 'Random pod', language: 'English', learningPath: 'Computer Science & AI' } });
+    const randomJoin = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('random-2'), payload: { mode: 'Random pod', language: 'English', learningPath: 'NEET-UG' } });
+    assert.equal(randomJoin.statusCode, 200);
+    assert.equal(randomJoin.json().id, first.json().id);
+    const preferred = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('pref-1'), payload: { mode: 'Preferred match', language: 'English', learningPath: 'Computer Science & AI' } });
+    const differentPath = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: headers('pref-2'), payload: { mode: 'Preferred match', language: 'English', learningPath: 'NEET-UG' } });
+    assert.equal(differentPath.statusCode, 201);
+    assert.notEqual(differentPath.json().id, preferred.json().id);
+  });
+});

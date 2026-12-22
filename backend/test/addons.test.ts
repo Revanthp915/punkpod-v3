@@ -11,13 +11,13 @@ test('women-only matching is two-person and does not fall back to mixed pods', a
   try {
     await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: { 'x-user-id': 'woman-1', 'x-demo-auth': 'true' }, payload: { gender: 'female', matchingPreference: 'women-only' } });
     await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: { 'x-user-id': 'man-1', 'x-demo-auth': 'true' }, payload: { gender: 'male' } });
-    const first = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: { 'x-user-id': 'woman-1', 'x-demo-auth': 'true' }, payload: { matchingPreference: 'women-only' } });
-    const second = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: { 'x-user-id': 'man-1', 'x-demo-auth': 'true' }, payload: { matchingPreference: 'women-only' } });
+    const first = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: { 'x-user-id': 'woman-1', 'x-demo-auth': 'true' }, payload: { mode: 'One-to-one', matchingPreference: 'women-only' } });
+    const second = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: { 'x-user-id': 'man-1', 'x-demo-auth': 'true' }, payload: { mode: 'One-to-one', matchingPreference: 'women-only' } });
     assert.equal(first.statusCode, 201); assert.equal(second.statusCode, 400);
     await app.inject({ method: 'PUT', url: '/api/v1/profile', headers: { 'x-user-id': 'woman-2', 'x-demo-auth': 'true' }, payload: { gender: 'female', matchingPreference: 'women-only' } });
-    const compatible = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: { 'x-user-id': 'woman-2', 'x-demo-auth': 'true' }, payload: { matchingPreference: 'women-only' } });
+    const compatible = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: { 'x-user-id': 'woman-2', 'x-demo-auth': 'true' }, payload: { mode: 'One-to-one', matchingPreference: 'women-only' } });
     assert.equal(compatible.statusCode, 200);
-    const bypass = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: { 'x-user-id': 'woman-3', 'x-demo-auth': 'true' }, payload: { matchingPreference: 'any' } });
+    const bypass = await app.inject({ method: 'POST', url: '/api/v1/matching', headers: { 'x-user-id': 'woman-3', 'x-demo-auth': 'true' }, payload: { mode: 'One-to-one', matchingPreference: 'any' } });
     assert.equal(bypass.statusCode, 201);
     assert.notEqual(bypass.json().id, compatible.json().id);
   } finally { await app.close(); rmSync(directory, { recursive: true, force: true }); }
