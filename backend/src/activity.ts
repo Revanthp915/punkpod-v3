@@ -5,6 +5,7 @@ import { id, now } from './db.js';
 import {
   ACTIVITY_TIME_ZONE,
   aggregateActivity,
+  aggregateFocusCalendar,
   activityDate,
   normalizeActivityPeriod,
   type ActivityEvent,
@@ -619,6 +620,18 @@ export function registerActivity(app: FastifyInstance, db: Database.Database, cu
       dailyGoalSeconds: preference?.daily_goal_seconds ?? DEFAULT_DAILY_GOAL_SECONDS,
     });
     return { ...stats, taskId: taskId ?? null, timeZone: ACTIVITY_TIME_ZONE };
+  });
+
+  app.get('/api/v1/focus-heatmap', async request => {
+    const userId = currentUser(request);
+    const query = queryOf(request);
+    const rows = db.prepare('SELECT * FROM focus_sessions WHERE user_id=? ORDER BY started_at').all(userId) as any[];
+    const sessions = rows.map(sessionFromRow);
+    return aggregateFocusCalendar(sessions, {
+      weeks: text(query.weeks) || 20,
+      hourDays: text(query.hourDays) || 28,
+      reference: text(query.asOf) || text(query.date) || undefined,
+    });
   });
 
   app.get('/api/v1/preferences', async request => {

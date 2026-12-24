@@ -414,6 +414,67 @@ function aggregateRange({ bounds, sessions, tasks, taskCompletionEvents }: Summa
   return summary;
 }
 
+/** Daily focus totals for a calendar grid, plus focus time by hour of day. */
+export function aggregateFocusCalendar(sessions: ActivitySession[] = [], options: { weeks?: unknown; hourDays?: unknown; reference?: unknown } = {}) {
+  const weeks = Math.min(53, Math.max(1, Math.trunc(Number(options.weeks) || 20)));
+  const hourDays = Math.min(180, Math.max(1, Math.trunc(Number(options.hourDays) || 28)));
+  const today = referenceDate(options.reference);
+  const [year, month, day] = today.split('-').map(Number);
+  const dayOfWeek = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  const daysSinceMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  const startDate = addDays(today, -daysSinceMonday - 7 * (weeks - 1));
+  const endDate = addDays(today, 1);
+  const hourStartDate = addDays(today, -(hourDays - 1));
+  const daily = new Map(daysBetween(startDate, endDate).map(date => [date, { date, focusSeconds: 0, focusMinutes: 0, sessions: 0 }]));
+  const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, focusSeconds: 0, focusMinutes: 0, sessions: 0 }));
+  let totalFocusSeconds = 0;
+
+  for (const session of sessions) {
+    if (session.kind === 'break') continue;
+    const seconds = sessionActiveSeconds(session);
+    if (seconds <= 0) continue;
+    const when = session.startedAt ?? session.endedAt;
+    const date = activityDate(when);
+    if (!date) continue;
+    const dayRow = daily.get(date);
+    if (dayRow) {
+      dayRow.focusSeconds += seconds;
+      dayRow.sessions += 1;
+      totalFocusSeconds += seconds;
+    }
+    const milliseconds = instant(when);
+    if (date >= hourStartDate && date <= today && milliseconds !== null) {
+      const localMs = ((milliseconds + IST_OFFSET_MS) % DAY_MS + DAY_MS) % DAY_MS;
+      const hour = Math.min(23, Math.floor(localMs / (60 * 60 * 1000)));
+      hourly[hour].focusSeconds += seconds;
+      hourly[hour].sessions += 1;
+    }
+  }
+
+  const perDay = [...daily.values()].map(row => ({ ...row, focusMinutes: Math.floor(row.focusSeconds / 60) }));
+  const perHour = hourly.map(row => ({ ...row, focusMinutes: Math.floor(row.focusSeconds / 60) }));
+  const activeDays = perDay.filter(row => row.focusSeconds > 0).length;
+  const bestHour = perHour.reduce<{ hour: number; focusSeconds: number; focusMinutes: number; sessions: number } | null>(
+    (top, row) => (row.focusSeconds > 0 && (!top || row.focusSeconds > top.focusSeconds) ? row : top),
+    null,
+  );
+
+  return {
+    timeZone: ACTIVITY_TIME_ZONE,
+    weeks,
+    hourDays,
+    today,
+    startDate,
+    endDate,
+    hourStartDate,
+    activeDays,
+    totalFocusSeconds,
+    perDay,
+    perHour,
+    bestHour,
+  };
+}
+
 export function canonicalActivityDays(sessions: ActivitySession[] = [], tasks: ActivityTask[] = [], reference: unknown = new Date()) {
   const days = new Set<string>();
   for (const session of sessions) {
