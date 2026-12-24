@@ -394,8 +394,83 @@ function shell(view, content, title) { return `<div class="app-layout">${sidebar
 const taskCounts = () => ({ done: state.tasks.filter((task) => task.done).length, total: state.tasks.length });
 const focusMinutes = () => state.sessions.filter((session) => session.kind === 'focus').reduce((sum, session) => sum + Number(session.minutes || 0), 0);
 const focusMinutesToday = () => { const now = new Date(); const dayKey = (value) => { const date = new Date(value); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }; const today = dayKey(now); return state.sessions.filter((session) => session.kind === 'focus' && dayKey(session.endedAt || session.recordedAt || session.startedAt) === today).reduce((sum, session) => sum + Number(session.minutes || 0), 0); };
+const localDateKey = (value) => { const date = new Date(value); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; };
+const focusTodaySummary = () => {
+  const today = localDateKey(new Date());
+  const sessions = state.sessions.filter((session) => session.kind === 'focus' && localDateKey(session.endedAt || session.recordedAt || session.startedAt) === today);
+  return { minutes: sessions.reduce((sum, session) => sum + Number(session.minutes || 0), 0), sessions: sessions.length };
+};
+function focusMinutesIncludingServer() {
+  const local = focusTodaySummary().minutes;
+  const server = state.authenticated ? state.todayFocusServer : null;
+  const serverMinutes = server && server.date === localDateKey(new Date()) ? Number(server.minutes) || 0 : 0;
+  return Math.max(local, serverMinutes);
+}
+async function syncTodayFocus() {
+  if (!state.authenticated) return;
+  const heat = await api('/focus-heatmap?weeks=1&hourDays=1');
+  if (!heat || !heat.today || !Array.isArray(heat.perDay)) return;
+  const day = heat.perDay.find((item) => item.date === heat.today);
+  state.todayFocusServer = { date: String(heat.today), minutes: Number(day?.focusMinutes) || 0, sessions: Number(day?.sessions) || 0 };
+  renderGoalCard();
+  const metric = document.querySelectorAll('.metric-card')[0]?.querySelector('strong');
+  if (metric) { const focused = focusMinutesIncludingServer(); metric.textContent = `${Math.floor(focused / 60)}h ${focused % 60}m`; }
+}
+function minuteLabel(total) { const value = Math.max(0, Math.round(Number(total) || 0)); const h = Math.floor(value / 60); const m = value % 60; return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`; }
+function dailyGoalMinutes() { const value = Number(state.dailyGoalMinutes); return Number.isFinite(value) ? Math.min(1440, Math.max(0, Math.round(value))) : 60; }
+function renderGoalCard() {
+  const card = document.querySelector('[data-goal-card]');
+  if (!card) return;
+  const goal = dailyGoalMinutes();
+  const today = focusTodaySummary();
+  const focused = focusMinutesIncludingServer();
+  const pct = goal > 0 ? Math.min(100, Math.round((focused / goal) * 100)) : 0;
+  const remaining = Math.max(0, goal - focused);
+  const met = goal > 0 && focused >= goal;
+  const goalLabel = minuteLabel(goal);
+  let note = 'Set a daily goal to track your progress here.';
+  if (goal > 0 && met) note = 'Daily goal met. Keep going if you like.';
+  else if (goal > 0 && focused === 0) note = `Focus ${goalLabel} today to reach your goal.`;
+  else if (goal > 0) note = `Focus ${minuteLabel(remaining)} more to reach your goal.`;
+  const ring = goal > 0
+    ? `<div class="goal-ring" style="--goal-pct:${pct}%" role="img" aria-label="Daily focus goal: ${pct} percent done, ${minuteLabel(focused)} of ${goalLabel}"><div class="goal-ring-inner"><div><strong>${pct}%</strong><small>of ${goalLabel} goal</small></div></div></div>`
+    : '<div class="goal-ring empty" role="img" aria-label="No daily goal set"><div class="goal-ring-inner"><div><strong>—</strong><small>no goal set</small></div></div></div>';
+  card.innerHTML = `<div class="card-head"><div><h3>Daily focus goal</h3><p>${goal > 0 ? `${goalLabel} a day · your own target` : 'Choose a daily target'}</p></div><button class="btn btn-ghost" type="button" data-adjust-goal>Adjust</button></div>${ring}<div class="goal-lines"><div><span>Focused today</span><b>${minuteLabel(focused)}</b></div><div><span>${met ? 'Goal' : 'Still to go'}</span><b>${met ? 'Met' : goal > 0 ? minuteLabel(remaining) : '—'}</b></div></div><p class="goal-note">${note}</p>`;
+  card.classList.toggle('goal-met', met);
+  card.querySelector('[data-adjust-goal]')?.addEventListener('click', goalDialog);
+}
+function goalDialog() {
+  const current = dailyGoalMinutes();
+  const presets = [30, 45, 60, 90, 120];
+  const body = `<p class="muted">Pick a daily focus target. You can change it at any time.</p><div class="goal-presets" role="group" aria-label="Goal presets">${presets.map((m) => `<button type="button" class="goal-preset${m === current ? ' selected' : ''}" data-goal-preset="${m}" aria-pressed="${m === current}">${minuteLabel(m)}</button>`).join('')}</div><div class="form-field"><label for="goal-minutes">Or enter minutes (0 to turn off)</label><input id="goal-minutes" class="input" type="number" min="0" max="1440" step="5" value="${current}" inputmode="numeric"></div><p class="goal-dialog-error" data-goal-error hidden></p>`;
+  const modal = openDialog('Daily focus goal', body, '<button class="btn btn-soft" type="button" data-dialog-close>Cancel</button><button class="btn btn-blue" type="button" data-goal-save>Save goal</button>');
+  const input = modal.querySelector('#goal-minutes');
+  const error = modal.querySelector('[data-goal-error]');
+  modal.querySelectorAll('[data-goal-preset]').forEach((btn) => btn.addEventListener('click', () => {
+    if (input) input.value = btn.dataset.goalPreset;
+    modal.querySelectorAll('[data-goal-preset]').forEach((b) => { const on = b === btn; b.classList.toggle('selected', on); b.setAttribute('aria-pressed', String(on)); });
+    if (error) error.hidden = true;
+  }));
+  input?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); modal.querySelector('[data-goal-save]')?.click(); } });
+  modal.querySelector('[data-goal-save]')?.addEventListener('click', async () => {
+    const value = Math.round(Number(input?.value));
+    if (input?.value === '' || !Number.isFinite(value) || value < 0 || value > 1440) { if (error) { error.hidden = false; error.textContent = 'Enter minutes from 0 to 1440.'; } input?.focus(); return; }
+    const button = modal.querySelector('[data-goal-save]');
+    if (button) button.disabled = true;
+    state.dailyGoalMinutes = value;
+    save();
+    if (state.authenticated) {
+      const saved = await api('/preferences', { method: 'PUT', body: JSON.stringify({ dailyGoalMinutes: value }) });
+      if (saved && Number.isFinite(Number(saved.version))) { state.timerSettingsVersion = Number(saved.version); save(); }
+      if (!saved) { modal.remove(); renderGoalCard(); toast('Goal saved on this device. Sync failed.', 'warning'); return; }
+    }
+    modal.remove();
+    renderGoalCard();
+    toast(value > 0 ? `Daily focus goal set to ${minuteLabel(value)}.` : 'Daily focus goal turned off.');
+  });
+}
 const breakMinutes = () => state.sessions.filter((session) => session.kind === 'break').reduce((sum, session) => sum + Number(session.minutes || 0), 0);
-state.stats ||= [0, 0, 0, 0, 0, 0, 0];
+state.stats ||= [0, 0, 0, 0, 0, 0, 0]; state.dailyGoalMinutes = Math.min(1440, Math.max(0, Math.round(Number(state.dailyGoalMinutes ?? 60)) || 0));
 function greetingText() { const hour = new Date().getHours(); return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'; }
 function studyPlanHeading() { const label = PERIODS[state.taskPeriod] || 'Today'; return `${label}’s study plan`; }
 function podStatusInfo() { const pods = state.myPods || []; if (pods.length) { const modes = [...new Set(pods.map((pod) => pod.mode || 'Study pod'))]; return { value: `${pods.length} ${pods.length === 1 ? 'pod' : 'pods'}`, detail: modes.join(' · ') }; } if (state.matched) return { value: 'Matched', detail: state.pod?.podType === 'one_to_one' ? 'One-to-one pod · max 2' : 'Standard pod · max 6' }; return { value: 'Open', detail: 'Find your people' }; }
@@ -403,7 +478,7 @@ function renderPodStatusMetric() { const card = document.querySelector('[data-po
 function podActivityTime(value) { const then = new Date(value || 0).getTime(); if (!then) return ''; const mins = Math.max(0, Math.floor((Date.now() - then) / 60000)); if (mins < 1) return 'Just now'; if (mins < 60) return `${mins} min ago`; const hours = Math.floor(mins / 60); if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`; const days = Math.floor(hours / 24); if (days < 7) return `${days} ${days === 1 ? 'day' : 'days'} ago`; return new Date(then).toLocaleDateString(); }
 function emptyState(icon, title, text, compact = false) { return `<div class="empty-state${compact ? ' compact' : ''}"><span class="empty-state-icon" aria-hidden="true">${icon}</span><strong>${esc(title)}</strong><p>${esc(text)}</p></div>`; }
 function renderPodActivity() { const list = document.querySelector('[data-pod-activity]'); if (!list) return; if (state.authenticated && !myPodsLoaded && !(state.myPods || []).length) { list.innerHTML = podsSkeletonHtml; return; } const pods = (state.myPods || []).filter((pod) => pod.lastMessage); if (!pods.length) { list.innerHTML = emptyState('◌', 'No pod messages yet', 'Open a pod and say hello.'); return; } list.innerHTML = pods.slice(0, 4).map((pod) => `<button type="button" class="activity activity-row" data-open-pod="${esc(pod.id)}"><div class="avatar" aria-hidden="true">◌</div><p><b>${esc(pod.mode || 'Study pod')} · ${esc(pod.language || 'English')}</b> ${esc(pod.lastMessage)}<time>${esc(podActivityTime(pod.lastMessageAt))}</time></p></button>`).join(''); }
-function dashboard(){const podStatus=podStatusInfo();const periodTasks=state.tasks.filter(t=>(t.period||'today')===state.taskPeriod),done=periodTasks.filter(t=>t.done).length,pct=periodTasks.length?Math.round(done/periodTasks.length*100):0;return shell('dashboard',`<section class="welcome-row"><div><div class="eyebrow"><i></i> ${state.user.language} workspace</div><h2>${greetingText()}, ${state.user.name.split(' ')[0]}.</h2><p class="muted">Your next focused hour is closer than it looks.</p></div><button class="btn btn-blue" data-action="start-focus">Start a ${state.timerSettings.focus} min focus block →</button></section><div class="grid-4"><div class="metric-card"><div class="metric-top"><span>Focused today</span><span>◷</span></div><strong>${Math.floor(focusMinutesToday()/60)}h ${focusMinutesToday()%60}m</strong><em>Recorded timer minutes</em></div><div class="metric-card"><div class="metric-top"><span>Goal completion</span><span>↗</span></div><strong>${pct}%</strong><em>${done} of ${periodTasks.length} tasks</em></div><div class="metric-card"><div class="metric-top"><span>Current streak</span><span>✦</span></div><strong>${state.streak} ${state.streak === 1 ? 'day' : 'days'}</strong><em>Keep the rhythm</em></div><div class="metric-card" data-pod-status><div class="metric-top"><span>Pod status</span><span>●</span></div><strong>${esc(podStatus.value)}</strong><em>${esc(podStatus.detail)}</em></div></div><div class="dash-grid"><section class="card"><div class="card-head"><div><h3>${studyPlanHeading()}</h3><p>Small, specific and honest.</p></div><button class="btn btn-soft" data-action="add-task">+ Add task</button></div><div class="goal-list">${periodTasks.map(t=>`<div class="goal ${t.done?'done':''}"><button class="goal-check" data-task="${t.id}" aria-label="${t.done?'Mark as not done':'Mark as done'}: ${esc(t.title)}" aria-pressed="${t.done}">${t.done?'✓':''}</button><span class="goal-title">${t.title}</span><span class="goal-meta">${t.meta}</span></div>`).join('')}</div><div class="progress-bar"><i style="width:${pct}%"></i></div><div class="progress-row"><span>${done} completed · ${periodTasks.length-done} remaining</span><b>${pct}%</b></div></section><section class="card"><div class="card-head"><div><h3>Make a move</h3><p>Your shortcuts to focus.</p></div></div><div class="action-grid"><button class="action-tile" data-view="match"><span class="action-symbol">✦</span><span><b>Find a matching pod</b><span>Language, subject or random</span></span></button><button class="action-tile" data-view="room"><span class="action-symbol">◌</span><span><b>Join public study</b><span>A quiet room is already open</span></span></button><button class="action-tile" data-view="catalog"><span class="action-symbol">▦</span><span><b>Browse learning paths</b><span>Explore the catalogue</span></span></button></div></section></div><section class="card my-pods-card" data-my-pods style="margin-top:16px"></section><section class="card" style="margin-top:16px"><div class="card-head"><div><h3>Pod activity</h3><p>Latest messages from your pods.</p></div></div><div class="activity-list" data-pod-activity></div></section>`,`Today`)}
+function dashboard(){const podStatus=podStatusInfo();const periodTasks=state.tasks.filter(t=>(t.period||'today')===state.taskPeriod),done=periodTasks.filter(t=>t.done).length,pct=periodTasks.length?Math.round(done/periodTasks.length*100):0;return shell('dashboard',`<section class="welcome-row"><div><div class="eyebrow"><i></i> ${state.user.language} workspace</div><h2>${greetingText()}, ${state.user.name.split(' ')[0]}.</h2><p class="muted">Your next focused hour is closer than it looks.</p></div><button class="btn btn-blue" data-action="start-focus">Start a ${state.timerSettings.focus} min focus block →</button></section><div class="grid-4"><div class="metric-card"><div class="metric-top"><span>Focused today</span><span>◷</span></div><strong>${Math.floor(focusMinutesToday()/60)}h ${focusMinutesToday()%60}m</strong><em>Recorded timer minutes</em></div><div class="metric-card"><div class="metric-top"><span>Goal completion</span><span>↗</span></div><strong>${pct}%</strong><em>${done} of ${periodTasks.length} tasks</em></div><div class="metric-card"><div class="metric-top"><span>Current streak</span><span>✦</span></div><strong>${state.streak} ${state.streak === 1 ? 'day' : 'days'}</strong><em>Keep the rhythm</em></div><div class="metric-card" data-pod-status><div class="metric-top"><span>Pod status</span><span>●</span></div><strong>${esc(podStatus.value)}</strong><em>${esc(podStatus.detail)}</em></div></div><div class="dash-grid"><section class="card"><div class="card-head"><div><h3>${studyPlanHeading()}</h3><p>Small, specific and honest.</p></div><button class="btn btn-soft" data-action="add-task">+ Add task</button></div><div class="goal-list">${periodTasks.map(t=>`<div class="goal ${t.done?'done':''}"><button class="goal-check" data-task="${t.id}" aria-label="${t.done?'Mark as not done':'Mark as done'}: ${esc(t.title)}" aria-pressed="${t.done}">${t.done?'✓':''}</button><span class="goal-title">${t.title}</span><span class="goal-meta">${t.meta}</span></div>`).join('')}</div><div class="progress-bar"><i style="width:${pct}%"></i></div><div class="progress-row"><span>${done} completed · ${periodTasks.length-done} remaining</span><b>${pct}%</b></div></section><section class="card goal-card" data-goal-card></section><section class="card"><div class="card-head"><div><h3>Make a move</h3><p>Your shortcuts to focus.</p></div></div><div class="action-grid"><button class="action-tile" data-view="match"><span class="action-symbol">✦</span><span><b>Find a matching pod</b><span>Language, subject or random</span></span></button><button class="action-tile" data-view="room"><span class="action-symbol">◌</span><span><b>Join public study</b><span>A quiet room is already open</span></span></button><button class="action-tile" data-view="catalog"><span class="action-symbol">▦</span><span><b>Browse learning paths</b><span>Explore the catalogue</span></span></button></div></section><section class="card my-pods-card" data-my-pods></section></div><section class="card" style="margin-top:16px"><div class="card-head"><div><h3>Pod activity</h3><p>Latest messages from your pods.</p></div></div><div class="activity-list" data-pod-activity></div></section>`,`Today`)}
 function matchPathDefault(profile) { const summary = tidyPathText(profile ? learningProfileSummary(profile) : (state.user.path || '')); const pathway = nodeLabel(profile?.pathway) || ''; const found = catalog.find((item) => summary.includes(item.title) || (pathway && (item.title.includes(pathway) || pathway.includes(item.title)))); return state.matchPath || found?.title || catalog[0].title; }
 function match(){const mp=currentLearningProfile();const ml=state.matchLanguage||mp?.languagePreferences?.[0]||state.selectedLanguage||state.user.language||'English';const mpath=matchPathDefault(mp);return shell('match',`<div class="welcome-row"><div><div class="eyebrow">Your match settings</div><h2>Find the right room.</h2><p class="muted">Be precise, or let chance put you beside someone interesting.</p></div></div><div class="matching-layout"><section class="card"><div class="card-head"><div><h3>How do you want to study?</h3><p>We prioritize your chosen mode first.</p></div></div><div class="choice-grid">${[['Random pod','Join an open six-person room','✦'],['Preferred match','Language + learning path','◎'],['One-to-one','A private study partner','◌'],['Private group','Invite friends, up to 6 seats','⌁']].map(([a,b,c])=>`<button type="button" class="choice ${state.selectedMode===a?'selected':''}" data-mode="${a}" aria-pressed="${state.selectedMode===a}"><strong>${c} &nbsp;${a}</strong><small>${b}</small></button>`).join('')}</div><div class="form-grid"><div class="form-field"><label for="match-language">Study language</label><select id="match-language" class="select">${LEARNING_LANGUAGES.map(l=>`<option ${ml===l?'selected':''}>${l}</option>`).join('')}</select></div><div class="form-field"><label for="match-path">Learning path</label><select id="match-path" class="select">${catalog.map(x=>`<option ${mpath===x.title?'selected':''}>${x.title}</option>`).join('')}</select></div></div><div style="margin-top:18px;display:flex;gap:9px;align-items:center"><button class="btn btn-blue" data-action="match-now">Start matching →</button><span class="muted">${!state.authenticated || mp ? 'Matching uses your saved learning profile when you have one.' : 'Add a learning profile before your first match.'}</span></div></section><section class="card"><div class="card-head"><div><h3>What happens next?</h3><p>Transparent, not magical.</p></div></div><div class="goal-list"><div class="goal"><span class="action-symbol">01</span><span><b class="goal-title">We hold a safe seat</b><br><small class="muted">No duplicate joins or over-capacity pods.</small></span></div><div class="goal"><span class="action-symbol">02</span><span><b class="goal-title">We widen gently</b><br><small class="muted">We join a matching open pod, or open a new one for you.</small></span></div><div class="goal"><span class="action-symbol">03</span><span><b class="goal-title">You enter muted</b><br><small class="muted">Camera, mic and raise-hand stay in your control.</small></span></div></div>${state.matched&&state.pod?`<div class="card" style="background:#eaf8f2;border-color:#c9edde;margin-top:18px"><b>Pod found · ${state.pod.privateGroup?'Private group':state.pod.podType==='one_to_one'?'Study partner pod':'Focus Crew'}</b><p class="muted">${esc(podCapacityLabel(state.pod))} · ${esc(state.pod.language||state.selectedLanguage)} · ${esc(tidyPathText(state.pod.learningPath||state.user.path))}</p><button class="btn btn-blue" data-view="room">Enter pod room →</button></div>`:''}</section></div><section class="card invite-card" style="margin-top:16px"><div class="card-head"><div><h3>Join with invite code</h3><p>Got a code from a pod member? Enter it to join their room.</p></div></div><form class="invite-join" id="invite-join-form"><input id="invite-code-input" class="input" maxlength="16" placeholder="Enter the 8-character code" aria-label="Invite code" autocomplete="off" spellcheck="false"><button class="btn btn-blue" type="submit">Join pod</button></form></section>`,`Find a pod`)}
 function timerLabel() {
@@ -457,7 +532,7 @@ function updateProfileMediaCopy() {
   remove.hidden = !state.user.avatarPhotoUrl && !state.user.avatarImage;
 }
 function normalizeStatsFallback() { const grid = document.querySelector('.stats-grid'); if (!grid || grid.textContent.includes('actual activity')) return; [...grid.querySelectorAll('.card')].find((card) => card.textContent.includes('Example study breakdown'))?.remove(); const description = grid.querySelector('.card-head p'); if (description) description.textContent = 'Recorded focus time from this browser when the API is unavailable.'; grid.querySelectorAll('.bars .bar').forEach((bar) => { bar.style.height = '8px'; }); }
-function enhanceDashboard() { const plan = document.querySelector('.dash-grid .card'); if (!plan) return; const planTitle = plan.querySelector('.card-head h3'); if (planTitle) planTitle.textContent = studyPlanHeading(); const heading = plan.querySelector('.card-head'); if (heading && !plan.querySelector('#task-period')) { const selector = document.createElement('select'); selector.id = 'task-period'; selector.className = 'select task-period'; selector.setAttribute('aria-label', 'Task period'); selector.innerHTML = Object.entries(PERIODS).map(([key, label]) => `<option value="${key}">${label}</option>`).join(''); selector.value = state.taskPeriod; heading.append(selector); selector.addEventListener('change', () => { state.taskPeriod = selector.value; save(); enhanceDashboard(); }); } const list = plan.querySelector('.goal-list'); if (!list) return; const tasks = state.tasks.filter((task) => (task.period || 'today') === state.taskPeriod); const done = tasks.filter((task) => task.done).length; const pct = tasks.length ? Math.round(done / tasks.length * 100) : 0; list.innerHTML = tasks.length ? tasks.map((task) => `<div class="goal ${task.done ? 'done' : ''}"><button class="goal-check" data-task="${task.id}" aria-label="${task.done ? 'Mark as not done' : 'Mark as done'}: ${esc(task.title)}" aria-pressed="${task.done}">${task.done ? '✓' : ''}</button><span class="goal-title">${esc(task.title)}</span><span class="goal-meta">${esc(task.meta || '')}</span></div>`).join('') : emptyState('✓', 'No tasks yet', 'Add a task to plan your next focus block.', true); const progress = plan.querySelector('.progress-bar i'); if (progress) progress.style.width = `${pct}%`; const progressRow = plan.querySelector('.progress-row'); if (progressRow) progressRow.innerHTML = `<span>${done} completed · ${tasks.length - done} remaining</span><b>${pct}%</b>`; const goalCard = document.querySelectorAll('.metric-card')[1]; if (goalCard) { const strong = goalCard.querySelector('strong'); const em = goalCard.querySelector('em'); if (strong) strong.textContent = `${pct}%`; if (em) em.textContent = `${done} of ${tasks.length} tasks`; } list.querySelectorAll('[data-task]').forEach((el) => el.addEventListener('click', async () => { const task = state.tasks.find((item) => item.id == el.dataset.task); if (!task) return; task.done = !task.done; task.completed = task.done ? 1 : 0; save(); const remote = await api(`/tasks/${encodeURIComponent(task.id)}`, { method: 'PATCH', body: JSON.stringify({ completed: task.done }) }); if (remote) { task.completedAt = remote.completedAt; } if (task.done) achievement('task-complete'); mountApp('dashboard'); })); }
+function enhanceDashboard() { const plan = document.querySelector('.dash-grid .card'); if (!plan) return; renderGoalCard(); void syncTodayFocus(); const planTitle = plan.querySelector('.card-head h3'); if (planTitle) planTitle.textContent = studyPlanHeading(); const heading = plan.querySelector('.card-head'); if (heading && !plan.querySelector('#task-period')) { const selector = document.createElement('select'); selector.id = 'task-period'; selector.className = 'select task-period'; selector.setAttribute('aria-label', 'Task period'); selector.innerHTML = Object.entries(PERIODS).map(([key, label]) => `<option value="${key}">${label}</option>`).join(''); selector.value = state.taskPeriod; heading.append(selector); selector.addEventListener('change', () => { state.taskPeriod = selector.value; save(); enhanceDashboard(); }); } const list = plan.querySelector('.goal-list'); if (!list) return; const tasks = state.tasks.filter((task) => (task.period || 'today') === state.taskPeriod); const done = tasks.filter((task) => task.done).length; const pct = tasks.length ? Math.round(done / tasks.length * 100) : 0; list.innerHTML = tasks.length ? tasks.map((task) => `<div class="goal ${task.done ? 'done' : ''}"><button class="goal-check" data-task="${task.id}" aria-label="${task.done ? 'Mark as not done' : 'Mark as done'}: ${esc(task.title)}" aria-pressed="${task.done}">${task.done ? '✓' : ''}</button><span class="goal-title">${esc(task.title)}</span><span class="goal-meta">${esc(task.meta || '')}</span></div>`).join('') : emptyState('✓', 'No tasks yet', 'Add a task to plan your next focus block.', true); const progress = plan.querySelector('.progress-bar i'); if (progress) progress.style.width = `${pct}%`; const progressRow = plan.querySelector('.progress-row'); if (progressRow) progressRow.innerHTML = `<span>${done} completed · ${tasks.length - done} remaining</span><b>${pct}%</b>`; const goalCard = document.querySelectorAll('.metric-card')[1]; if (goalCard) { const strong = goalCard.querySelector('strong'); const em = goalCard.querySelector('em'); if (strong) strong.textContent = `${pct}%`; if (em) em.textContent = `${done} of ${tasks.length} tasks`; } list.querySelectorAll('[data-task]').forEach((el) => el.addEventListener('click', async () => { const task = state.tasks.find((item) => item.id == el.dataset.task); if (!task) return; task.done = !task.done; task.completed = task.done ? 1 : 0; save(); const remote = await api(`/tasks/${encodeURIComponent(task.id)}`, { method: 'PATCH', body: JSON.stringify({ completed: task.done }) }); if (remote) { task.completedAt = remote.completedAt; } if (task.done) achievement('task-complete'); mountApp('dashboard'); })); }
 function enhanceProfile() { const card = document.querySelector('#profile-name')?.closest('.card'); if (!card || card.querySelector('[data-timer-settings]')) return; const settings = timerSettings(); const panel = document.createElement('section'); panel.className = 'timer-settings card'; panel.dataset.timerSettings = 'true'; panel.innerHTML = `<div class="card-head"><div><h3>Timer defaults</h3><p>Standard focus starts at 60 minutes. Changes stay in this browser.</p></div></div><div class="form-grid"><div class="form-field"><label for="timer-focus">Standard focus (minutes)</label><input class="input" id="timer-focus" type="number" min="1" max="1440" value="${settings.focus}"></div><div class="form-field"><label for="timer-pomodoro">Pomodoro focus</label><input class="input" id="timer-pomodoro" type="number" min="1" max="1440" value="${settings.pomodoro}"></div><div class="form-field"><label for="timer-short">Short break</label><input class="input" id="timer-short" type="number" min="1" max="1440" value="${settings.shortBreak}"></div><div class="form-field"><label for="timer-long">Long break</label><input class="input" id="timer-long" type="number" min="1" max="1440" value="${settings.longBreak}"></div><div class="form-field"><label for="timer-intervals">Pomodoro intervals</label><input class="input" id="timer-intervals" type="number" min="1" max="12" value="${settings.pomodoroIntervals}"></div></div><div class="dialog-actions"><button class="btn btn-blue" data-action="save-timer-settings">Save timer settings</button><button class="btn btn-soft" data-action="reset-timer-settings">Restore defaults</button></div>`; card.after(panel); const upload = document.createElement('div'); upload.className = 'avatar-upload'; upload.innerHTML = `<label for="profile-avatar-upload">Optional image avatar</label><input id="profile-avatar-upload" type="file" accept="image/*"><small class="muted">Signed-in users can upload a private PNG, JPEG or WebP photo; it is stored on your account.</small>`; card.querySelector('.form-grid')?.append(upload); }
 function enhanceLearningProfiles() {
   const card = document.querySelector('#profile-name')?.closest('.card');
@@ -764,7 +839,7 @@ function timerEventPayload(event) {
   };
 }
 
-function recordTimerEvent(event) {
+function recordTimerEvent(event, silent = false) {
   if (!event || Number(event.activeSeconds) <= 0) return Promise.resolve(null);
   timerEventQueue = timerEventQueue.then(async () => {
     const local = {
@@ -786,15 +861,65 @@ function recordTimerEvent(event) {
     if (!existing) state.sessions.push(local);
     save();
     const saved = await api('/focus-sessions', { method: 'POST', body: JSON.stringify(timerEventPayload(event)) });
-    toast(saved ? `${event.kind === 'focus' ? 'Focus' : 'Break'} ${event.status === 'completed' ? 'complete' : 'ended early'}. Synced.` : `${event.kind === 'focus' ? 'Focus' : 'Break'} ${event.status === 'completed' ? 'complete' : 'ended early'}. Recorded locally.`, saved ? 'success' : 'warning');
+    if (!silent) toast(saved ? `${event.kind === 'focus' ? 'Focus' : 'Break'} ${event.status === 'completed' ? 'complete' : 'ended early'}. Synced.` : `${event.kind === 'focus' ? 'Focus' : 'Break'} ${event.status === 'completed' ? 'complete' : 'ended early'}. Recorded locally.`, saved ? 'success' : 'warning');
     return saved || local;
   }).catch(() => null);
   return timerEventQueue;
 }
 
+async function fillSessionSummary(overlay) {
+  const heat = await api('/focus-heatmap?weeks=4&hourDays=28');
+  if (!overlay.isConnected || !heat || !Array.isArray(heat.perDay) || !heat.today) return;
+  const today = String(heat.today);
+  const byDay = new Map(heat.perDay.map((day) => [day.date, Number(day.focusMinutes) || 0]));
+  const todayDate = heatDay(today);
+  const dow = (todayDate.getUTCDay() + 6) % 7;
+  const monday = new Date(todayDate.getTime() - dow * 86400000);
+  let weekMinutes = 0;
+  const cells = HEAT_WEEKDAYS.map((label, index) => {
+    const key = heatKey(new Date(monday.getTime() + index * 86400000));
+    const future = key > today;
+    const minutes = future ? 0 : byDay.get(key) || 0;
+    if (!future) weekMinutes += minutes;
+    const level = future ? 'next' : minutes <= 0 ? 'l0' : minutes < 30 ? 'l1' : minutes < 60 ? 'l2' : minutes < 120 ? 'l3' : 'l4';
+    const cls = ['ss-day-cell', level, key === today ? 'today' : ''].filter(Boolean).join(' ');
+    const aria = future ? `${label}, upcoming` : `${label}, ${minutes ? `${minutes} minutes of focus` : 'no focus recorded'}`;
+    return `<div class="ss-day"><i class="${cls}" role="img" aria-label="${esc(aria)}"></i><span>${label}</span></div>`;
+  }).join('');
+  const weekBox = overlay.querySelector('[data-ss-week]');
+  if (weekBox) { weekBox.hidden = false; weekBox.innerHTML = `<p class="ss-week-label">This week</p><div class="ss-days">${cells}</div>`; }
+  const extra = overlay.querySelector('[data-ss-extra]');
+  const best = heat.bestHour && Number(heat.bestHour.focusSeconds) > 0 ? heat.bestHour : null;
+  if (extra) {
+    extra.hidden = false;
+    extra.innerHTML = best ? `<strong>${esc(heatHourLabel(Number(best.hour)))}</strong><span>Your best hour</span>` : `<strong>${minuteLabel(weekMinutes)}</strong><span>Focus this week</span>`;
+  }
+}
+function showSessionSummary(event, saved) {
+  if (document.querySelector('[data-session-summary]') || !document.querySelector('.timer-card')) return;
+  const minutes = Math.max(1, Math.round(Number(event?.activeSeconds || 0) / 60));
+  const today = focusTodaySummary();
+  const breakLabel = Math.max(1, Math.round(Number(timerSettings().shortBreak || 10))) + ' min';
+  const overlay = document.createElement('div');
+  overlay.className = 'app-dialog-backdrop ss-backdrop';
+  overlay.dataset.sessionSummary = 'true';
+  overlay.innerHTML = `<div class="app-dialog ss-card" role="dialog" aria-modal="true" aria-labelledby="ss-title"><button class="dialog-close" type="button" data-ss-close aria-label="Close">×</button><div class="ss-top"><span class="ss-badge" aria-hidden="true">✓</span><div><h3 id="ss-title">Focus block complete</h3><p>${minutes} min focus · ${saved ? 'synced to your account' : 'saved on this device'}</p></div></div><div class="ss-stats"><div><strong>${minuteLabel(today.minutes)}</strong><span>Focused today · ${today.sessions} ${today.sessions === 1 ? 'session' : 'sessions'}</span></div><div data-ss-extra hidden></div></div><div class="ss-week" data-ss-week hidden></div><div class="ss-actions"><button class="btn btn-blue" type="button" data-ss-break>Start a ${esc(breakLabel)} break</button><button class="btn btn-soft" type="button" data-ss-today>Back to Today</button></div></div>`;
+  document.body.append(overlay);
+  const close = () => overlay.remove();
+  overlay.addEventListener('click', (click) => { if (click.target === overlay) close(); });
+  overlay.querySelector('[data-ss-close]')?.addEventListener('click', close);
+  overlay.querySelector('[data-ss-today]')?.addEventListener('click', () => { close(); mountApp('dashboard'); });
+  overlay.querySelector('[data-ss-break]')?.addEventListener('click', () => { close(); setTimerMode('short'); startTimer(); });
+  const onKey = (keyEvent) => { if (!overlay.isConnected) { document.removeEventListener('keydown', onKey); return; } if (keyEvent.key === 'Escape') { close(); document.removeEventListener('keydown', onKey); } };
+  document.addEventListener('keydown', onKey);
+  overlay.querySelector('[data-ss-break]')?.focus();
+  void fillSessionSummary(overlay);
+}
 function handleTimerEvent(event) {
   const isPomodoro = event?.mode === 'pomodoro';
-  const outcome = recordTimerEvent(event);
+  const showSummary = event?.kind === 'focus' && event?.status === 'completed' && !isPomodoro;
+  const outcome = recordTimerEvent(event, showSummary);
+  if (showSummary) outcome.then((saved) => showSessionSummary(event, saved));
   if (isPomodoro && event?.status === 'completed') {
     timerEngine.next();
     persistTimerEngine();
@@ -1317,7 +1442,7 @@ initialiseTimerEngine();
 function syncPomodoroVisual() { if (document.querySelector('[data-pomodoro-overlay]')) renderPomodoroOverlay(); const focusOption = document.querySelector('#timer-mode option[value="focus"]'); if (focusOption) focusOption.textContent = `Focus · ${state.timerSettings.focus} min`; document.querySelector('[data-action="save-timer-settings"]')?.replaceChildren(document.createTextNode('Save as default')); ensureSessionDurationControl(); normalizeStatsFallback(); updateProfileMediaCopy(); }
 let remoteTasksLoaded = false;
 async function syncRemoteTasks() { const rows = await api('/tasks'); if (!Array.isArray(rows)) return; remoteTasksLoaded = true; state.tasks = rows.map((row) => ({ ...row, id: row.id, title: row.title, meta: row.metadata || row.meta || '', period: row.period || 'today', done: Number(row.completed) === 1, completed: Number(row.completed) === 1 ? 1 : 0 })); save(); if (document.querySelector('.dash-grid')) enhanceDashboard(); }
-async function syncRemotePreferences() { const preferences = await api('/preferences'); if (!preferences?.timerSettings) return; state.timerSettings = { ...state.timerSettings, ...preferences.timerSettings }; state.timerSettingsVersion = preferences.version || 2; timerEngine?.setPreferences(timerEnginePreferences()); save(); }
+async function syncRemotePreferences() { const preferences = await api('/preferences'); if (!preferences?.timerSettings) return; state.timerSettings = { ...state.timerSettings, ...preferences.timerSettings }; state.timerSettingsVersion = preferences.version || 2; if (preferences.dailyGoalMinutes !== undefined && Number.isFinite(Number(preferences.dailyGoalMinutes))) { state.dailyGoalMinutes = Math.min(1440, Math.max(0, Math.round(Number(preferences.dailyGoalMinutes)))); renderGoalCard(); } timerEngine?.setPreferences(timerEnginePreferences()); save(); }
 async function restoreAuthenticatedSession() { const result = await api('/auth/me'); if (!result?.user) return false; state.user.id = result.user.id; state.user.name = result.user.name || state.user.name; state.user.initials = state.user.name.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase(); state.authenticated = true; await syncTaxonomy(); await syncLearningProfiles(); await syncRemoteProfile(); save(); return true; }
 async function syncRemoteProfile() {
   if (!state.authenticated) return null;
