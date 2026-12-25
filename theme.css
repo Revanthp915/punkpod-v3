@@ -733,7 +733,7 @@ html[data-theme="dark"] .skeleton::after{background:linear-gradient(90deg,transp
 }
 .app-dialog.wizard-dialog>h2,
 .app-dialog.wizard-dialog>.dialog-actions{flex:none}
-.app-dialog.wizard-dialog>div:nth-of-type(1){
+.app-dialog.wizard-dialog>.wizard-body{
   flex:1 1 auto;
   min-height:0;
   overflow-y:scroll;
@@ -743,18 +743,18 @@ html[data-theme="dark"] .skeleton::after{background:linear-gradient(90deg,transp
   scrollbar-width:auto;
   scrollbar-color:#9db6d6 #eef3fa;
 }
-.app-dialog.wizard-dialog>div:nth-of-type(1)::-webkit-scrollbar{width:12px}
-.app-dialog.wizard-dialog>div:nth-of-type(1)::-webkit-scrollbar-track{background:#eef3fa;border-radius:99px}
-.app-dialog.wizard-dialog>div:nth-of-type(1)::-webkit-scrollbar-thumb{background:#9db6d6;border-radius:99px;border:2px solid #eef3fa}
-.app-dialog.wizard-dialog>div:nth-of-type(1)::-webkit-scrollbar-thumb:hover{background:#7f9fc8}
-html[data-theme="dark"] .app-dialog.wizard-dialog>div:nth-of-type(1){scrollbar-color:#48658a #142238}
-html[data-theme="dark"] .app-dialog.wizard-dialog>div:nth-of-type(1)::-webkit-scrollbar-track{background:#142238}
-html[data-theme="dark"] .app-dialog.wizard-dialog>div:nth-of-type(1)::-webkit-scrollbar-thumb{background:#48658a;border-color:#142238}
+.app-dialog.wizard-dialog>.wizard-body::-webkit-scrollbar{width:12px}
+.app-dialog.wizard-dialog>.wizard-body::-webkit-scrollbar-track{background:#eef3fa;border-radius:99px}
+.app-dialog.wizard-dialog>.wizard-body::-webkit-scrollbar-thumb{background:#9db6d6;border-radius:99px;border:2px solid #eef3fa}
+.app-dialog.wizard-dialog>.wizard-body::-webkit-scrollbar-thumb:hover{background:#7f9fc8}
+html[data-theme="dark"] .app-dialog.wizard-dialog>.wizard-body{scrollbar-color:#48658a #142238}
+html[data-theme="dark"] .app-dialog.wizard-dialog>.wizard-body::-webkit-scrollbar-track{background:#142238}
+html[data-theme="dark"] .app-dialog.wizard-dialog>.wizard-body::-webkit-scrollbar-thumb{background:#48658a;border-color:#142238}
 .app-dialog.wizard-dialog .wizard-step{min-height:0}
 @media(max-width:720px){
   .app-dialog-backdrop{padding:10px}
   .app-dialog.wizard-dialog{width:100%;padding:22px 18px 18px}
-  .app-dialog.wizard-dialog>div:nth-of-type(1){padding-right:6px;overflow-y:auto}
+  .app-dialog.wizard-dialog>.wizard-body{padding-right:6px;overflow-y:auto}
 }
 
 /* Statistics: study heatmap with date labels, and best hour. */
@@ -873,3 +873,16 @@ html[data-theme="dark"] .ss-day-cell.next{background:transparent;box-shadow:inse
   .ss-card{padding:22px 18px 18px}
   .ss-actions{flex-direction:column}
 }
+
+.app-dialog:focus,.ss-card:focus{outline:0}
+
+/* Learning wizard: step dots above the step body. */
+.wizard-progress{display:flex;align-items:center;flex:none;margin:-2px 0 14px}
+.wizard-dots{display:flex;align-items:center;gap:8px}
+.wizard-dot{display:block;width:9px;height:9px;border-radius:99px;background:#d5e0f0;transition:background .18s ease,width .18s ease}
+.wizard-dot.done{background:#5b93f5}
+.wizard-dot.current{width:26px;background:#1f5fd6}
+html[data-theme="dark"] .wizard-dot{background:#2c4566}
+html[data-theme="dark"] .wizard-dot.done{background:#5b93f5}
+html[data-theme="dark"] .wizard-dot.current{background:#7fb0ff}
+@media(prefers-reduced-motion:reduce){.wizard-dot{transition:none}}
