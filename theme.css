@@ -886,3 +886,27 @@ html[data-theme="dark"] .wizard-dot{background:#2c4566}
 html[data-theme="dark"] .wizard-dot.done{background:#5b93f5}
 html[data-theme="dark"] .wizard-dot.current{background:#7fb0ff}
 @media(prefers-reduced-motion:reduce){.wizard-dot{transition:none}}
+
+/* Task rows: edit, move and delete actions. */
+.goal-actions{display:flex;flex:none;align-items:center;gap:2px;margin-left:4px}
+.goal-action{border:0;background:transparent;color:#5f6f85;font:inherit;font-size:11px;font-weight:700;line-height:1.2;padding:5px 7px;border-radius:8px;cursor:pointer}
+.goal-action:hover{background:#e8effa;color:var(--blue)}
+.goal-action-danger:hover{background:#fdecec;color:#c0392b}
+.goal-action:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.goal .goal-title{min-width:0;overflow-wrap:anywhere}
+html[data-theme="dark"] .goal-action{color:#9fb3c8}
+html[data-theme="dark"] .goal-action:hover{background:#223b5e;color:#8fb8ff}
+html[data-theme="dark"] .goal-action-danger:hover{background:#3a1f24;color:#ff9c9c}
+@media(max-width:720px){.goal{flex-wrap:wrap}.goal-actions{width:100%;justify-content:flex-end;margin-left:0}}
+
+/* Task reorder: drag handle and drop markers. */
+.goal-grip{flex:none;display:grid;place-items:center;width:18px;height:26px;margin-right:-4px;color:#93a4ba;font-size:12px;line-height:1;letter-spacing:-2px;cursor:grab;user-select:none;touch-action:none;border-radius:6px}
+.goal-grip:hover{color:var(--blue);background:#e8effa}
+.goal-grip:focus-visible{outline:2px solid var(--blue);outline-offset:1px;color:var(--blue)}
+.goal-grip:active{cursor:grabbing}
+.goal.dragging{opacity:.45;transform:none}
+.goal.drop-before{box-shadow:0 -3px 0 0 var(--blue)}
+.goal.drop-after{box-shadow:0 3px 0 0 var(--blue)}
+body.task-dragging{user-select:none;cursor:grabbing}
+html[data-theme="dark"] .goal-grip{color:#7f96b0}
+html[data-theme="dark"] .goal-grip:hover,html[data-theme="dark"] .goal-grip:focus-visible{color:#8fb8ff;background:#223b5e}
