@@ -130,6 +130,8 @@ function clientEventId(value: unknown) {
   return result && result.length <= 200 ? result : null;
 }
 
+const TASK_COLUMNS = 'id,user_id as userId,title,metadata,completed,due_date as dueDate,period,date_bucket as dateBucket,completed_at as completedAt,created_at as createdAt,position,client_event_id as clientEventId';
+
 function taskFromRow(row: any): ActivityTask & Record<string, unknown> {
   return {
     id: String(row.id),
@@ -142,7 +144,7 @@ function taskFromRow(row: any): ActivityTask & Record<string, unknown> {
     dateBucket: row.dateBucket ?? row.date_bucket ?? null,
     completedAt: row.completedAt ?? row.completed_at ?? null,
     createdAt: row.createdAt ?? row.created_at ?? null,
-    position: row.position === null || row.position === undefined ? null : Number(row.position),
+    position: Number(row.position) || 0,
     clientEventId: row.clientEventId ?? row.client_event_id ?? null,
   };
 }
@@ -204,7 +206,7 @@ function taskResponse(row: any) {
     dateBucket: task.dateBucket ?? activityDate(task.createdAt) ?? activityDate(new Date()),
     completedAt: task.completedAt ?? null,
     createdAt: task.createdAt,
-    position: task.position ?? 0,
+    position: task.position,
     ...(task.clientEventId ? { clientEventId: task.clientEventId } : {}),
   };
 }
@@ -215,8 +217,12 @@ function ensureUser(db: Database.Database, userId: string) {
 }
 
 function ownedTask(db: Database.Database, userId: string, taskId: string) {
-  return db.prepare('SELECT id,user_id as userId,title,metadata,completed,due_date as dueDate,period,date_bucket as dateBucket,completed_at as completedAt,created_at as createdAt,position,client_event_id as clientEventId FROM tasks WHERE id=? AND user_id=?')
-    .get(taskId, userId) as any;
+  return db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id=? AND user_id=?`).get(taskId, userId) as any;
+}
+
+function nextTaskPosition(db: Database.Database, userId: string, period: string) {
+  const row = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM tasks WHERE user_id=? AND period=?').get(userId, period) as { next: number };
+  return row.next;
 }
 
 function awardForEvent(db: Database.Database, userId: string, eventId: string, eventType: string, occurredAt: string) {
@@ -445,7 +451,7 @@ export function registerActivity(app: FastifyInstance, db: Database.Database, cu
       clauses.push('completed=?');
       parameters.push(completed);
     }
-    const rows = db.prepare(`SELECT id,user_id as userId,title,metadata,completed,due_date as dueDate,period,date_bucket as dateBucket,completed_at as completedAt,created_at as createdAt,position,client_event_id as clientEventId FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY COALESCE(position, 0), created_at, id`)
+    const rows = db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY position, created_at, id`)
       .all(...parameters) as any[];
     return rows.map(taskResponse);
   });
@@ -455,20 +461,15 @@ export function registerActivity(app: FastifyInstance, db: Database.Database, cu
     const body = bodyOf(request);
     const period = normalizePeriod(body.period);
     if (!period) return reply.code(400).send(TASK_PERIOD_ERROR);
-    if (!Array.isArray(body.ids) || body.ids.some((value: unknown) => !text(value))) {
-      return reply.code(400).send({ error: 'ids must be a list of task ids' });
-    }
+    if (!Array.isArray(body.ids)) return reply.code(400).send({ error: 'ids must be a list of task ids' });
     const ids = body.ids.map((value: unknown) => text(value));
-    if (new Set(ids).size !== ids.length) return reply.code(400).send({ error: 'ids must not contain duplicates' });
     const existing = db.prepare('SELECT id FROM tasks WHERE user_id=? AND period=?').all(userId, period) as Array<{ id: string }>;
     const existingIds = new Set(existing.map((row) => String(row.id)));
-    if (ids.length !== existingIds.size || ids.some((taskId: string) => !existingIds.has(taskId))) {
-      return reply.code(400).send({ error: 'ids must match the tasks in this period' });
-    }
+    const matches = ids.length === existingIds.size && new Set(ids).size === ids.length && ids.every((taskId: string) => existingIds.has(taskId));
+    if (!matches) return reply.code(400).send({ error: 'ids must list every task in this period once' });
     const update = db.prepare('UPDATE tasks SET position=? WHERE id=? AND user_id=?');
     db.transaction(() => ids.forEach((taskId: string, index: number) => update.run(index, taskId, userId)))();
-    const rows = db.prepare('SELECT id,user_id as userId,title,metadata,completed,due_date as dueDate,period,date_bucket as dateBucket,completed_at as completedAt,created_at as createdAt,position,client_event_id as clientEventId FROM tasks WHERE user_id=? AND period=? ORDER BY COALESCE(position, 0), created_at, id')
-      .all(userId, period) as any[];
+    const rows = db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE user_id=? AND period=? ORDER BY position, created_at, id`).all(userId, period) as any[];
     return rows.map(taskResponse);
   });
 
@@ -494,7 +495,7 @@ export function registerActivity(app: FastifyInstance, db: Database.Database, cu
     if (body.clientEventId !== undefined && !eventId) return reply.code(400).send({ error: 'clientEventId must be a non-empty string of at most 200 characters' });
 
     if (eventId) {
-      const existing = db.prepare('SELECT id,user_id as userId,title,metadata,completed,due_date as dueDate,period,date_bucket as dateBucket,completed_at as completedAt,created_at as createdAt,position,client_event_id as clientEventId FROM tasks WHERE user_id=? AND client_event_id=?').get(userId, eventId) as any;
+      const existing = db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE user_id=? AND client_event_id=?`).get(userId, eventId) as any;
       if (existing) {
         const same = existing.title === title
           && (existing.metadata ?? null) === metadata
@@ -507,7 +508,7 @@ export function registerActivity(app: FastifyInstance, db: Database.Database, cu
     }
 
     const taskId = id();
-    const nextPosition = (db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM tasks WHERE user_id=? AND period=?').get(userId, period) as { next: number }).next;
+    const nextPosition = nextTaskPosition(db, userId, period);
     db.prepare('INSERT INTO tasks(id,user_id,title,metadata,completed,due_date,period,date_bucket,completed_at,client_event_id,created_at,position) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(taskId, userId, title, metadata, 0, dueDate, period, dateBucket, null, eventId, createdAt, nextPosition);
     return reply.code(201).send(taskResponse({ id: taskId, userId, title, metadata, completed: 0, dueDate, period, dateBucket, completedAt: null, clientEventId: eventId, createdAt, position: nextPosition }));
@@ -546,10 +547,7 @@ export function registerActivity(app: FastifyInstance, db: Database.Database, cu
         completedAt = null;
       }
     }
-    let position = existing.position ?? 0;
-    if (period !== existing.period) {
-      position = (db.prepare('SELECT COALESCE(MAX(position), -1) + 1 AS next FROM tasks WHERE user_id=? AND period=?').get(userId, period) as { next: number }).next;
-    }
+    const position = period === existing.period ? existing.position ?? 0 : nextTaskPosition(db, userId, period);
     db.prepare('UPDATE tasks SET title=?,metadata=?,completed=?,due_date=?,period=?,date_bucket=?,completed_at=?,position=? WHERE id=? AND user_id=?')
       .run(title, metadata, isCompleted ? 1 : 0, dueDate, period, dateBucket, completedAt, position, taskId, userId);
     if (newlyCompleted) recordActivityEvent(db, userId, 'task_completed', taskId, completedAt!);

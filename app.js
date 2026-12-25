@@ -17,7 +17,7 @@ const catalog = [
 const BREAKS = { short: ['Short break', 10], long: ['Long break', 20], breakfast: ['Breakfast', 30], lunch: ['Lunch', 45], dinner: ['Dinner', 45], snack: ['Snack', 15], rest: ['Rest', 10], custom: ['Custom break', 20] };
 const seed = { user: { name: 'Aarav Mehta', initials: 'AM', language: 'English', path: 'JEE Main + Advanced', mode: 'Focused pods' }, tasks: [{ id: 1, title: 'Physics: Electrostatics revision', meta: '45 min · Physics', period: 'today', done: true }, { id: 2, title: 'Solve 25 calculus problems', meta: '60 min · Mathematics', period: 'today', done: false }, { id: 3, title: 'Watch organic chemistry lecture', meta: '40 min · Chemistry', period: 'week', done: false }], sessions: [], streak: 0, joined: false, matched: false, room: false, pod: null, messages: [{ id: 1, name: 'Riya', text: 'Starting a focused block — good luck everyone!', me: false, reactions: {} }, { id: 2, name: 'You', text: 'Let’s get this session done.', me: true, reactions: {} }], privateMessages: {}, selectedMode: 'Random pod', selectedLanguage: 'English', matchingPreference: 'any', breakMode: 'short', timerSettings: { focus: 60, pomodoro: 25, shortBreak: 10, longBreak: 20, pomodoroIntervals: 4 }, taskPeriod: 'today', achievements: [] };
 let state = { ...seed, ...(JSON.parse(localStorage.getItem('punkpod-state') || 'null') || {}) };
-state.sessions ||= []; state.messages ||= []; state.privateMessages ||= {}; state.user ||= {}; state.tasks ||= []; state.tasks.forEach((task) => { task.period = task.period === 'this-week' ? 'week' : task.period === 'later' ? 'month' : (task.period || 'today'); }); const localTaskPositions = {}; state.tasks.forEach((task) => { const key = task.period || 'today'; if (task.position !== null && task.position !== undefined && Number.isFinite(Number(task.position))) { localTaskPositions[key] = Math.max(localTaskPositions[key] ?? 0, Number(task.position) + 1); } else { task.position = localTaskPositions[key] ?? 0; localTaskPositions[key] += 1; } }); const savedTimerSettings = state.timerSettings || {}; const safeMinutes = (value, fallback) => Math.min(1440, Math.max(1, Math.round(Number(value) || fallback))); state.timerSettings = { focus: safeMinutes(savedTimerSettings.focus, 60), pomodoro: safeMinutes(savedTimerSettings.pomodoro, 25), shortBreak: safeMinutes(savedTimerSettings.shortBreak, 10), longBreak: safeMinutes(savedTimerSettings.longBreak, 20), pomodoroIntervals: Math.min(12, Math.max(1, Math.round(Number(savedTimerSettings.pomodoroIntervals) || 4))) }; state.taskPeriod = state.taskPeriod === 'this-week' ? 'week' : state.taskPeriod === 'later' ? 'month' : (state.taskPeriod || 'today'); state.achievements = Array.isArray(state.achievements) ? state.achievements : []; state.studyDays = Array.isArray(state.studyDays) ? state.studyDays : [];
+state.sessions ||= []; state.messages ||= []; state.privateMessages ||= {}; state.user ||= {}; state.tasks ||= []; state.tasks.forEach((task) => { task.period = task.period === 'this-week' ? 'week' : task.period === 'later' ? 'month' : (task.period || 'today'); }); const localTaskPositions = {}; state.tasks.forEach((task) => { const key = task.period || 'today'; if (Number.isFinite(task.position)) { localTaskPositions[key] = Math.max(localTaskPositions[key] ?? 0, task.position + 1); } else { task.position = localTaskPositions[key] ?? 0; localTaskPositions[key] += 1; } }); const savedTimerSettings = state.timerSettings || {}; const safeMinutes = (value, fallback) => Math.min(1440, Math.max(1, Math.round(Number(value) || fallback))); state.timerSettings = { focus: safeMinutes(savedTimerSettings.focus, 60), pomodoro: safeMinutes(savedTimerSettings.pomodoro, 25), shortBreak: safeMinutes(savedTimerSettings.shortBreak, 10), longBreak: safeMinutes(savedTimerSettings.longBreak, 20), pomodoroIntervals: Math.min(12, Math.max(1, Math.round(Number(savedTimerSettings.pomodoroIntervals) || 4))) }; state.taskPeriod = state.taskPeriod === 'this-week' ? 'week' : state.taskPeriod === 'later' ? 'month' : (state.taskPeriod || 'today'); state.achievements = Array.isArray(state.achievements) ? state.achievements : []; state.studyDays = Array.isArray(state.studyDays) ? state.studyDays : [];
 state.learningProfiles = Array.isArray(state.learningProfiles) ? state.learningProfiles : [];
 state.activeLearningProfileId ||= null;
 state.taxonomy = Array.isArray(state.taxonomy) && state.taxonomy.length ? state.taxonomy : fallbackTaxonomy();
@@ -566,40 +566,38 @@ function updateProfileMediaCopy() {
 function normalizeStatsFallback() { const grid = document.querySelector('.stats-grid'); if (!grid || grid.textContent.includes('actual activity')) return; [...grid.querySelectorAll('.card')].find((card) => card.textContent.includes('Example study breakdown'))?.remove(); const description = grid.querySelector('.card-head p'); if (description) description.textContent = 'Recorded focus time from this browser when the API is unavailable.'; grid.querySelectorAll('.bars .bar').forEach((bar) => { bar.style.height = '8px'; }); }
 function findTask(id) { return state.tasks.find((item) => String(item.id) === String(id)); }
 function visiblePeriodTasks() { return state.tasks.filter((task) => (task.period || 'today') === state.taskPeriod); }
+function nextLocalTaskPosition(period = state.taskPeriod) { const positions = state.tasks.filter((task) => (task.period || 'today') === period).map((task) => task.position).filter(Number.isFinite); return positions.length ? Math.max(...positions) + 1 : 0; }
+function focusTaskGrip(taskId) { [...document.querySelectorAll('[data-task-grip]')].find((el) => String(el.dataset.taskGrip) === String(taskId))?.focus({ preventScroll: true }); }
 function clearTaskDropMarkers() { document.querySelectorAll('.goal.drop-before, .goal.drop-after').forEach((row) => row.classList.remove('drop-before', 'drop-after')); }
 async function persistTaskOrder(tasks) {
   tasks.forEach((task, index) => { task.position = index; });
-  state.tasks.sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0));
+  state.tasks.sort((a, b) => a.position - b.position);
   save();
   enhanceDashboard();
   const remote = await api('/tasks/reorder', { method: 'POST', body: JSON.stringify({ period: state.taskPeriod, ids: tasks.map((task) => task.id) }) });
   if (!remote) toast('New order saved on this device.', 'warning');
   return remote;
 }
-function moveTaskByOffset(taskId, offset) {
+function moveVisibleTask(taskId, targetIndex) {
   const tasks = visiblePeriodTasks();
   const index = tasks.findIndex((task) => String(task.id) === String(taskId));
-  const target = index + offset;
-  if (index < 0 || target < 0 || target >= tasks.length) return false;
+  if (index < 0 || targetIndex < 0 || targetIndex >= tasks.length || targetIndex === index) return false;
   const [moved] = tasks.splice(index, 1);
-  tasks.splice(target, 0, moved);
-  void persistTaskOrder(tasks);
-  return true;
-}
-function applyTaskDrop(taskId, targetId, place) {
-  if (String(taskId) === String(targetId)) return;
-  const tasks = visiblePeriodTasks();
-  const sourceIndex = tasks.findIndex((task) => String(task.id) === String(taskId));
-  if (sourceIndex < 0) return;
-  const [moved] = tasks.splice(sourceIndex, 1);
-  let targetIndex = tasks.findIndex((task) => String(task.id) === String(targetId));
-  if (targetIndex < 0) return;
-  if (place === 'after') targetIndex += 1;
   tasks.splice(targetIndex, 0, moved);
   void persistTaskOrder(tasks);
+  focusTaskGrip(taskId);
+  return true;
+}
+function taskDropIndex(taskId, targetId, place) {
+  const tasks = visiblePeriodTasks();
+  const from = tasks.findIndex((task) => String(task.id) === String(taskId));
+  const target = tasks.findIndex((task) => String(task.id) === String(targetId));
+  if (from < 0 || target < 0 || from === target) return -1;
+  if (place === 'after') return target + (from < target ? 0 : 1);
+  return target - (from < target ? 1 : 0);
 }
 function startTaskDrag(event, grip) {
-  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  if (event.button !== 0) return;
   const row = grip.closest('.goal');
   const list = row?.parentElement;
   if (!row || !list) return;
@@ -620,19 +618,12 @@ function startTaskDrag(event, grip) {
     drag.targetId = null;
     const rows = [...drag.list.querySelectorAll('.goal')].filter((item) => item !== drag.row);
     if (!rows.length) return;
-    const rowAtPoint = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY)?.closest?.('.goal');
-    let target = rowAtPoint && rows.includes(rowAtPoint) ? rowAtPoint : null;
-    if (!target) {
-      target = rows.reduce((best, candidate) => {
-        if (!best) return candidate;
-        const box = candidate.getBoundingClientRect();
-        const bestBox = best.getBoundingClientRect();
-        return Math.abs(box.top + box.height / 2 - moveEvent.clientY) < Math.abs(bestBox.top + bestBox.height / 2 - moveEvent.clientY) ? candidate : best;
-      }, null);
+    let target = rows[rows.length - 1];
+    let place = 'after';
+    for (const candidate of rows) {
+      const box = candidate.getBoundingClientRect();
+      if (moveEvent.clientY < box.top + box.height / 2) { target = candidate; place = 'before'; break; }
     }
-    if (!target) return;
-    const box = target.getBoundingClientRect();
-    const place = moveEvent.clientY > box.top + box.height / 2 ? 'after' : 'before';
     target.classList.add(place === 'after' ? 'drop-after' : 'drop-before');
     drag.targetId = target.dataset.taskRow;
     drag.place = place;
@@ -642,15 +633,17 @@ function startTaskDrag(event, grip) {
     grip.removeEventListener('pointermove', onMove);
     grip.removeEventListener('pointerup', finish);
     grip.removeEventListener('pointercancel', finish);
+    grip.removeEventListener('lostpointercapture', finish);
     try { grip.releasePointerCapture(endEvent.pointerId); } catch {}
     drag.row.classList.remove('dragging');
     document.body.classList.remove('task-dragging');
     clearTaskDropMarkers();
-    if (drag.active && endEvent.type !== 'pointercancel' && drag.targetId) applyTaskDrop(drag.id, drag.targetId, drag.place);
+    if (drag.active && endEvent.type === 'pointerup' && drag.targetId) moveVisibleTask(drag.id, taskDropIndex(drag.id, drag.targetId, drag.place));
   };
   grip.addEventListener('pointermove', onMove);
   grip.addEventListener('pointerup', finish);
   grip.addEventListener('pointercancel', finish);
+  grip.addEventListener('lostpointercapture', finish);
 }
 function bindTaskGrip(grip) {
   grip.addEventListener('pointerdown', (event) => startTaskDrag(event, grip));
@@ -658,9 +651,8 @@ function bindTaskGrip(grip) {
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
     event.preventDefault();
     const taskId = grip.dataset.taskGrip;
-    if (!moveTaskByOffset(taskId, event.key === 'ArrowUp' ? -1 : 1)) return;
-    const next = [...document.querySelectorAll('[data-task-grip]')].find((el) => String(el.dataset.taskGrip) === String(taskId));
-    next?.focus({ preventScroll: true });
+    const index = visiblePeriodTasks().findIndex((task) => String(task.id) === String(taskId));
+    moveVisibleTask(taskId, index + (event.key === 'ArrowUp' ? -1 : 1));
   });
 }
 function taskRowHtml(task) {
@@ -798,7 +790,7 @@ async function saveProfile() { const ageValue = document.querySelector('#profile
 document.addEventListener('click', (event) => { if (event.target.closest?.('[data-report-user]')) reportUser(); if (event.target.closest?.('[data-action="profile"]')) mountApp('profile'); if (event.target.closest?.('[data-action="save-profile"]')) saveProfile(); if (event.target.closest?.('[data-action="save-timer-settings"]')) { state.timerSettings = { focus: Math.max(1, Number(document.querySelector('#timer-focus')?.value) || 60), pomodoro: Math.max(1, Number(document.querySelector('#timer-pomodoro')?.value) || 25), shortBreak: Math.max(1, Number(document.querySelector('#timer-short')?.value) || 10), longBreak: Math.max(1, Number(document.querySelector('#timer-long')?.value) || 20), pomodoroIntervals: Math.min(12, Math.max(1, Number(document.querySelector('#timer-intervals')?.value) || 4)) }; save(); toast('Timer settings saved.'); mountApp('profile'); } if (event.target.closest?.('[data-action="reset-timer-settings"]')) resetTimerSettings(); });
 document.addEventListener('change', (event) => { if (event.target.id !== 'profile-avatar-upload') return; const file = event.target.files?.[0]; if (!file || !file.type.startsWith('image/')) { toast('Choose an image file.', 'warning'); return; } if (file.size > 2 * 1024 * 1024) { toast('Choose an image under 2 MB.', 'warning'); event.target.value = ''; return; } const reader = new FileReader(); reader.onload = () => { state.user.avatarImage = reader.result; save(); toast('Avatar image stored locally.'); }; reader.readAsDataURL(file); });
 document.addEventListener('change', async (event) => { if (event.target.id !== 'profile-avatar-upload') return; event.stopImmediatePropagation(); const file = event.target.files?.[0]; if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) { toast('Choose a PNG, JPEG, or WebP image.', 'warning'); event.target.value = ''; return; } if (file.size > 2 * 1024 * 1024) { toast('Choose an image under 2 MB.', 'warning'); event.target.value = ''; return; } try { const response = await fetch(`${window.PUNKPOD_API_URL || '/api/v1'}/profile/photo`, { method: 'PUT', credentials: 'include', headers: requestHeaders({ 'Content-Type': file.type }), body: file }); if (response.ok) { const photo = await response.json(); state.user.avatarId = photo.id; state.user.avatarPhotoUrl = photo.photoUrl; save(); toast('Profile photo uploaded securely.'); } else { toast('The server rejected that image. The local avatar was kept.', 'warning'); } } catch { toast('Photo upload is unavailable; choose a built-in avatar or try again later.', 'warning'); } }, true);
-document.addEventListener('click', async (event) => { const addTask = event.target.closest?.('[data-action="add-task"]'); if (!addTask) return; event.preventDefault(); event.stopImmediatePropagation(); const modal = openDialog('Add a task', `<p class="muted">Add a small, clear task for ${esc(PERIODS[state.taskPeriod] || 'Today')}.</p><div class="form-field"><label for="add-task-title">Task title</label><input id="add-task-title" class="input" maxlength="160" placeholder="For example: Revise Chapter 4"></div>`, '<button class="btn btn-ghost" data-dialog-close>Cancel</button><button class="btn btn-blue" data-save-task>Add task</button>'); const input = modal.querySelector('#add-task-title'); const saveTask = async () => { const title = input.value.trim(); if (!title) { input.focus(); return; } modal.remove(); const clientEventId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; const localTask = { id: Date.now(), title, meta: 'Personal goal · planned', period: state.taskPeriod, dateBucket: new Date().toISOString().slice(0, 10), position: state.tasks.filter((task) => (task.period || 'today') === state.taskPeriod).reduce((max, task) => Math.max(max, (Number.isFinite(Number(task.position)) ? Number(task.position) : -1) + 1), 0), done: false, clientEventId }; state.tasks.push(localTask); save(); const remote = await api('/tasks', { method: 'POST', body: JSON.stringify({ title: localTask.title, period: localTask.period, dateBucket: localTask.dateBucket, clientEventId }) }); if (remote?.id) { Object.assign(localTask, { id: remote.id, period: remote.period, dateBucket: remote.dateBucket, completed: remote.completed, position: Number.isFinite(Number(remote.position)) ? Number(remote.position) : localTask.position }); save(); } mountApp('dashboard'); }; modal.querySelector('[data-save-task]').addEventListener('click', saveTask); input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveTask(); } }); input.focus(); }, true);
+document.addEventListener('click', async (event) => { const addTask = event.target.closest?.('[data-action="add-task"]'); if (!addTask) return; event.preventDefault(); event.stopImmediatePropagation(); const modal = openDialog('Add a task', `<p class="muted">Add a small, clear task for ${esc(PERIODS[state.taskPeriod] || 'Today')}.</p><div class="form-field"><label for="add-task-title">Task title</label><input id="add-task-title" class="input" maxlength="160" placeholder="For example: Revise Chapter 4"></div>`, '<button class="btn btn-ghost" data-dialog-close>Cancel</button><button class="btn btn-blue" data-save-task>Add task</button>'); const input = modal.querySelector('#add-task-title'); const saveTask = async () => { const title = input.value.trim(); if (!title) { input.focus(); return; } modal.remove(); const clientEventId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; const localTask = { id: Date.now(), title, meta: 'Personal goal · planned', period: state.taskPeriod, dateBucket: new Date().toISOString().slice(0, 10), position: nextLocalTaskPosition(), done: false, clientEventId }; state.tasks.push(localTask); save(); const remote = await api('/tasks', { method: 'POST', body: JSON.stringify({ title: localTask.title, period: localTask.period, dateBucket: localTask.dateBucket, clientEventId }) }); if (remote?.id) { Object.assign(localTask, { id: remote.id, period: remote.period, dateBucket: remote.dateBucket, completed: remote.completed, position: remote.position ?? localTask.position }); save(); } mountApp('dashboard'); }; modal.querySelector('[data-save-task]').addEventListener('click', saveTask); input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveTask(); } }); input.focus(); }, true);
 
 function enhanceCatalogue() {
   const content = document.querySelector('.app-content');
