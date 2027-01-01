@@ -670,11 +670,13 @@ function editTaskDialog(rawId) {
     const title = titleInput.value.trim();
     if (!title) { titleInput.focus(); return; }
     const meta = metaInput.value.trim();
+    const live = findTask(rawId);
+    if (!live) { modal.remove(); toast('This task no longer exists.', 'warning'); return; }
     modal.remove();
-    task.title = title;
-    task.meta = meta;
+    live.title = title;
+    live.meta = meta;
     save();
-    const remote = await api(`/tasks/${encodeURIComponent(task.id)}`, { method: 'PATCH', body: JSON.stringify({ title, metadata: meta }) });
+    const remote = await api(`/tasks/${encodeURIComponent(live.id)}`, { method: 'PATCH', body: JSON.stringify({ title, metadata: meta }) });
     mountApp('dashboard');
     toast(remote ? 'Task updated.' : 'Task updated on this device.', remote ? 'success' : 'warning');
   };
@@ -689,12 +691,15 @@ function moveTaskDialog(rawId) {
   const select = modal.querySelector('#move-task-period');
   select.value = current;
   modal.querySelector('[data-confirm-task-move]').addEventListener('click', async () => {
-    const period = PERIODS[select.value] ? select.value : current;
+    const live = findTask(rawId);
+    if (!live) { modal.remove(); toast('This task no longer exists.', 'warning'); return; }
+    const from = live.period || 'today';
+    const period = PERIODS[select.value] ? select.value : from;
     modal.remove();
-    if (period === current) { toast(`This task is already in ${PERIODS[current] || 'Today'}.`); return; }
-    task.period = period;
+    if (period === from) { toast(`This task is already in ${PERIODS[from] || 'Today'}.`); return; }
+    live.period = period;
     save();
-    const remote = await api(`/tasks/${encodeURIComponent(task.id)}`, { method: 'PATCH', body: JSON.stringify({ period }) });
+    const remote = await api(`/tasks/${encodeURIComponent(live.id)}`, { method: 'PATCH', body: JSON.stringify({ period }) });
     mountApp('dashboard');
     const label = PERIODS[period] || 'the new list';
     toast(remote ? `Task moved to ${label}.` : `Task moved to ${label} on this device.`, remote ? 'success' : 'warning');
@@ -1045,7 +1050,7 @@ function recordTimerEvent(event, silent = false) {
     save();
     const saved = await api('/focus-sessions', { method: 'POST', body: JSON.stringify(timerEventPayload(event)) });
     if (!silent) toast(saved ? `${event.kind === 'focus' ? 'Focus' : 'Break'} ${event.status === 'completed' ? 'complete' : 'ended early'}. Synced.` : `${event.kind === 'focus' ? 'Focus' : 'Break'} ${event.status === 'completed' ? 'complete' : 'ended early'}. Recorded locally.`, saved ? 'success' : 'warning');
-    return saved || local;
+    return { session: saved || local, synced: Boolean(saved) };
   }).catch(() => null);
   return timerEventQueue;
 }
@@ -1078,7 +1083,7 @@ async function fillSessionSummary(overlay) {
     extra.innerHTML = best ? `<strong>${esc(heatHourLabel(Number(best.hour)))}</strong><span>Your best hour</span>` : `<strong>${minuteLabel(weekMinutes)}</strong><span>Focus this week</span>`;
   }
 }
-function showSessionSummary(event, saved) {
+function showSessionSummary(event, synced) {
   if (document.querySelector('[data-session-summary]') || !document.querySelector('.timer-card')) return;
   const minutes = Math.max(1, Math.round(Number(event?.activeSeconds || 0) / 60));
   const today = focusTodaySummary();
@@ -1086,7 +1091,7 @@ function showSessionSummary(event, saved) {
   const overlay = document.createElement('div');
   overlay.className = 'app-dialog-backdrop ss-backdrop';
   overlay.dataset.sessionSummary = 'true';
-  overlay.innerHTML = `<div class="app-dialog ss-card" role="dialog" aria-modal="true" aria-labelledby="ss-title"><button class="dialog-close" type="button" data-ss-close aria-label="Close">×</button><div class="ss-top"><span class="ss-badge" aria-hidden="true">✓</span><div><h3 id="ss-title">Focus block complete</h3><p>${minutes} min focus · ${saved ? 'synced to your account' : 'saved on this device'}</p></div></div><div class="ss-stats"><div><strong>${minuteLabel(today.minutes)}</strong><span>Focused today · ${today.sessions} ${today.sessions === 1 ? 'session' : 'sessions'}</span></div><div data-ss-extra hidden></div></div><div class="ss-week" data-ss-week hidden></div><div class="ss-actions"><button class="btn btn-blue" type="button" data-ss-break>Start a ${esc(breakLabel)} break</button><button class="btn btn-soft" type="button" data-ss-today>Back to Today</button></div></div>`;
+  overlay.innerHTML = `<div class="app-dialog ss-card" role="dialog" aria-modal="true" aria-labelledby="ss-title"><button class="dialog-close" type="button" data-ss-close aria-label="Close">×</button><div class="ss-top"><span class="ss-badge" aria-hidden="true">✓</span><div><h3 id="ss-title">Focus block complete</h3><p>${minutes} min focus · ${synced ? 'synced to your account' : 'saved on this device'}</p></div></div><div class="ss-stats"><div><strong>${minuteLabel(today.minutes)}</strong><span>Focused today · ${today.sessions} ${today.sessions === 1 ? 'session' : 'sessions'}</span></div><div data-ss-extra hidden></div></div><div class="ss-week" data-ss-week hidden></div><div class="ss-actions"><button class="btn btn-blue" type="button" data-ss-break>Start a ${esc(breakLabel)} break</button><button class="btn btn-soft" type="button" data-ss-today>Back to Today</button></div></div>`;
   document.body.append(overlay);
   const close = () => overlay.remove();
   overlay.addEventListener('click', (click) => { if (click.target === overlay) close(); });
@@ -1101,7 +1106,7 @@ function handleTimerEvent(event) {
   const isPomodoro = event?.mode === 'pomodoro';
   const showSummary = event?.kind === 'focus' && event?.status === 'completed' && !isPomodoro;
   const outcome = recordTimerEvent(event, showSummary);
-  if (showSummary) outcome.then((saved) => showSessionSummary(event, saved));
+  if (showSummary) outcome.then((result) => showSessionSummary(event, Boolean(result?.synced)));
   if (isPomodoro && event?.status === 'completed') {
     timerEngine.next();
     persistTimerEngine();
@@ -1720,7 +1725,7 @@ function wireHeatGrid(grid, heat) {
   if (!info || !cells.length) return;
   const defaultText = 'Hover or tap a square to see its date and minutes.';
   const labelFor = (btn) => { const date = heatDay(btn.dataset.heatDate); return `${HEAT_WEEKDAYS[(date.getUTCDay() + 6) % 7]}, ${date.getUTCDate()} ${HEAT_MONTHS[date.getUTCMonth()]} · ${btn.dataset.heatText}`; };
-  const mark = (btn) => { info.textContent = labelFor(btn); info.classList.add('active'); cells.forEach((cell) => { const on = cell === btn; cell.classList.toggle('selected', on); cell.setAttribute('aria-pressed', on ? 'true' : 'false'); }); };
+  const mark = (btn) => { info.textContent = labelFor(btn); info.classList.add('active'); cells.forEach((cell) => { cell.classList.toggle('selected', cell === btn); cell.setAttribute('aria-pressed', cell.dataset.heatDate === heatSelectedDate ? 'true' : 'false'); }); };
   const restore = () => {
     const chosen = heatSelectedDate ? cells.find((cell) => cell.dataset.heatDate === heatSelectedDate) : null;
     if (chosen) { mark(chosen); return; }
@@ -1778,7 +1783,8 @@ async function syncRemoteStats() {
   const weekLabel = weekMin > 0 ? `${weekMin} min` : weekSeconds > 0 ? '<1 min' : '0 min';
   const focusShort = focusSeconds > 0 && focusMin === 0 ? '<1 min' : `${focusMin} min`;
   const focusMetric = focusSeconds > 0 && focusMin === 0 ? '<1m' : `${focusMin}m`;
-  const isEmpty = focusSeconds === 0 && Number(data.breakSeconds || 0) === 0 && completedSessions === 0 && totalTasks === 0 && weekSeconds === 0;
+  const heatActive = Array.isArray(heatData?.perDay) && heatData.perDay.some((day) => Number(day.focusSeconds) > 0);
+  const isEmpty = focusSeconds === 0 && Number(data.breakSeconds || 0) === 0 && completedSessions === 0 && totalTasks === 0 && weekSeconds === 0 && !heatActive;
   if (isEmpty) {
     statsSummaryLine('Your focus time and completed tasks will appear here after your first session.');
     grid.className = 'stats-grid stats-rich';
@@ -1788,7 +1794,9 @@ async function syncRemoteStats() {
   }
   if (focusSeconds > 0) { const focusText = focusMin > 0 ? `${focusMin} ${focusMin === 1 ? 'minute' : 'minutes'}` : 'less than a minute'; statsSummaryLine(completedSessions > 0 ? `You focused ${focusText} ${periodLabel} across ${completedSessions} ${completedSessions === 1 ? 'session' : 'sessions'}.` : `You focused ${focusText} ${periodLabel}.`); }
   else if (totalTasks > 0) statsSummaryLine(`No focus time recorded ${periodLabel} yet. You completed ${doneTasks} of ${totalTasks} ${totalTasks === 1 ? 'task' : 'tasks'}.`);
-  else statsSummaryLine(`You took ${breakMin} ${breakMin === 1 ? 'minute' : 'minutes'} of break time ${periodLabel}. No focus time yet.`);
+  else if (breakMin > 0) statsSummaryLine(`You took ${breakMin} ${breakMin === 1 ? 'minute' : 'minutes'} of break time ${periodLabel}. No focus time yet.`);
+  else if (heatActive) statsSummaryLine(`No focus time recorded ${periodLabel} yet. The heatmap shows focus from earlier days.`);
+  else statsSummaryLine(`No focus time recorded ${periodLabel} yet.`);
   const todayKey = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const chartHtml = days.map((day) => {
